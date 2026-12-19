@@ -3,7 +3,6 @@
 import { useState } from 'react';
 import {
   CHEMISTRY_INFO,
-  CLIMATE_PRESETS,
   CONDITION_LABEL,
   existingLabel,
   HUMIDITY_LABEL,
@@ -30,7 +29,10 @@ import {
   type Location,
   type Substrate,
 } from '@/lib/domain/types';
+import { climateFromPreset } from '@/lib/domain/criteria';
 import { Alert, apiFetch, Field, Segmented, Spinner } from '../ui';
+import { ClimatePicker } from './ClimatePicker';
+import { ColorPicker } from './ColorPicker';
 
 const COMMON_EXISTING: ExistingCoating[] = ['acrylic_latex', 'alkyd', 'elastomeric', 'acrylic_stain', 'oil_stain', 'factory_finish', 'unknown'];
 
@@ -61,8 +63,7 @@ function NumberInput({
 }
 
 function presetClimate(id: string): ClimateInput {
-  const p = climatePreset(id)!;
-  return { presetId: p.id, minTempC: p.minTempC, maxTempC: p.maxTempC, freezeThaw: p.freezeThaw, humidity: p.humidity };
+  return climateFromPreset(climatePreset(id)!);
 }
 
 export function JobForm({
@@ -70,11 +71,13 @@ export function JobForm({
   onChange,
   aiEnabled,
   onReset,
+  referenceData,
 }: {
   criteria: JobCriteria;
   onChange: (c: JobCriteria) => void;
   aiEnabled: boolean;
   onReset: () => void;
+  referenceData: { colors: number; stations: number };
 }) {
   const [description, setDescription] = useState('');
   const [parsing, setParsing] = useState(false);
@@ -83,7 +86,7 @@ export function JobForm({
   const [showClimate, setShowClimate] = useState(false);
 
   const upd = (patch: Partial<JobCriteria>) => onChange({ ...c, ...patch });
-  const updClimate = (patch: Partial<ClimateInput>) => onChange({ ...c, climate: { ...c.climate, ...patch, presetId: null } });
+  const updClimate = (patch: Partial<ClimateInput>) => onChange({ ...c, climate: { ...c.climate, ...patch, presetId: null, stationId: null } });
 
   const setLocation = (location: Location) => {
     const next: JobCriteria = { ...c, location };
@@ -226,27 +229,10 @@ export function JobForm({
 
       <section className="card space-y-3 p-4">
         <h2 className="text-sm font-semibold text-slate-900">Conditions</h2>
-        <Field label="Climate">
-          <select
-            className="input"
-            value={c.climate.presetId ?? 'custom'}
-            onChange={(e) => (e.target.value === 'custom' ? setShowClimate(true) : upd({ climate: presetClimate(e.target.value) }))}
-          >
-            {CLIMATE_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-            <option value="custom">Custom…</option>
-          </select>
-        </Field>
-        <div className="text-xs text-slate-500">
-          {c.climate.minTempC} °C to {c.climate.maxTempC} °C · {c.climate.freezeThaw ? 'freeze-thaw' : 'no freeze-thaw'} · humidity{' '}
-          {HUMIDITY_LABEL[c.climate.humidity].toLowerCase()} ·{' '}
-          <button type="button" className="text-brand-600 hover:underline" onClick={() => setShowClimate((v) => !v)}>
-            {showClimate ? 'hide' : 'edit'}
-          </button>
-        </div>
+        <ClimatePicker criteria={c} onChange={onChange} stationsAvailable={referenceData.stations > 0} />
+        <button type="button" className="text-xs text-brand-600 hover:underline" onClick={() => setShowClimate((v) => !v)}>
+          {showClimate ? 'Hide climate details' : 'Edit climate by hand'}
+        </button>
         {showClimate && (
           <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-2.5">
             <Field label="Min °C">
@@ -297,10 +283,17 @@ export function JobForm({
             ))}
           </select>
         </Field>
-        <label className="flex items-center gap-2 text-sm text-slate-700">
-          <input type="checkbox" checked={c.darkColor} onChange={(e) => upd({ darkColor: e.target.checked })} />
-          Dark / high-heat colour
-        </label>
+        {c.location === 'exterior' && referenceData.colors > 0 && (
+          <Field label="Colour (optional)" hint="Its light reflectance (LRV) sets the heat risk on vinyl and the movement from heat.">
+            <ColorPicker value={c.color} onChange={(color) => upd({ color, darkColor: color ? color.vinylRisk !== 'low' : c.darkColor })} />
+          </Field>
+        )}
+        {!c.color && (
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={c.darkColor} onChange={(e) => upd({ darkColor: e.target.checked })} />
+            Dark / high-heat colour
+          </label>
+        )}
       </section>
 
       <section className="card space-y-3 p-4">

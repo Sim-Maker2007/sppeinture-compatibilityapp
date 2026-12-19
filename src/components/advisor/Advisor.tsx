@@ -10,7 +10,7 @@ import { Results } from './Results';
 
 const STORAGE_KEY = 'advisor.criteria.v1';
 
-export function Advisor({ aiEnabled }: { aiEnabled: boolean }) {
+export function Advisor({ aiEnabled, referenceData }: { aiEnabled: boolean; referenceData: { colors: number; stations: number } }) {
   const [criteria, setCriteria] = useState<JobCriteria>(DEFAULT_CRITERIA);
   const [loaded, setLoaded] = useState(false);
   const [rec, setRec] = useState<Recommendation | null>(null);
@@ -57,7 +57,13 @@ export function Advisor({ aiEnabled }: { aiEnabled: boolean }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
       <aside className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:pr-1">
-        <JobForm criteria={criteria} onChange={setCriteria} aiEnabled={aiEnabled} onReset={() => setCriteria(DEFAULT_CRITERIA)} />
+        <JobForm
+          criteria={criteria}
+          onChange={setCriteria}
+          aiEnabled={aiEnabled}
+          onReset={() => setCriteria(DEFAULT_CRITERIA)}
+          referenceData={referenceData}
+        />
       </aside>
       <section>
         <Results rec={rec} criteria={criteria} loading={loading} error={error} aiEnabled={aiEnabled} />

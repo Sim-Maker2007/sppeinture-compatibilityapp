@@ -24,7 +24,7 @@ import {
 } from '../domain/types';
 import type { Recommendation } from '../engine/recommend';
 import { resolveRatings, systemCost, type SystemEvaluation } from '../engine/score';
-import { bm25 } from '../search/text';
+import { bm25, expandTerms, tokenize } from '../search/text';
 import { chat, parseJsonLoose } from './openrouter';
 
 export type Lang = 'en' | 'fr';
@@ -51,6 +51,7 @@ Put in "criteria" only the fields the description supports (directly or by clear
 - traffic: low | moderate | high
 - darkColor: boolean
 - applicationTempC: typical daytime temperature (°C) at the planned time and place of application (e.g. late October in Montréal ≈ 8)
+- applicationMonth: 1–12 when the description says when the work is planned
 - budgetMaxPerGallon: number in CAD, only if a budget per gallon is stated
 - sheen: ${list(SHEENS)}
 The description may be in French or English. In "assumptions", list every inference that is not stated word for word, in the description's language, one short sentence each. Never invent a budget.`;
@@ -107,6 +108,8 @@ export function describeJob(c: JobCriteria) {
     traffic: TRAFFIC_LABEL[c.traffic],
     darkColor: c.darkColor,
     applicationTempC: c.applicationTempC,
+    applicationMonth: c.applicationMonth,
+    color: c.color ? `${c.color.brand} ${c.color.number} ${c.color.name} (LRV ${c.color.lrv}, vinyl heat risk ${c.color.vinylRisk})` : null,
     budgetMaxPerGallon: c.budgetMaxPerGallon,
     sheen: c.sheen ? SHEEN_LABEL[c.sheen] : null,
     notes: c.notes || null,
@@ -208,7 +211,7 @@ Put any doubt or missing critical information in "warnings".`;
 
 export interface AskSource {
   n: number;
-  kind: 'datasheet' | 'rule';
+  kind: 'datasheet' | 'rule' | 'guide';
   title: string;
   productId?: string;
   text: string;
@@ -237,17 +240,24 @@ export async function askQuestion(
     products: Product[];
     passages: { productId: string; productName: string; text: string }[];
     rules: { title: string; text: string }[];
+    /** Paint failure guide entries (symptoms, causes, prevention, repair). */
+    guides?: { title: string; text: string }[];
     lang: Lang | 'auto';
   },
 ): Promise<{ answer: string; sources: AskSource[] }> {
-  const ruleHits = bm25(opts.rules, question, 4);
+  const ruleHits = bm25(opts.rules, question, 4).map((h) => ({ kind: 'rule' as const, ...h.doc }));
+  const guideHits = bm25(
+    (opts.guides ?? []).map((g) => ({ ...g, text: `${g.title}\n${g.text}` })),
+    expandTerms(tokenize(question)).join(' '),
+    2,
+  ).map((h) => ({ kind: 'guide' as const, ...h.doc }));
   const sources: AskSource[] = [
     ...opts.passages.map((d, i) => ({ n: i + 1, kind: 'datasheet' as const, title: d.productName, productId: d.productId, text: d.text })),
-    ...ruleHits.map((r, i) => ({ n: opts.passages.length + i + 1, kind: 'rule' as const, title: r.doc.title, text: r.doc.text })),
+    ...[...guideHits, ...ruleHits].map((r, i) => ({ n: opts.passages.length + i + 1, kind: r.kind, title: r.title, text: r.text })),
   ];
 
   const system = `You answer questions from a painting company's estimators and painters about which products to use, using the company's own product catalogue, datasheet excerpts and compatibility rules.
-- Base the answer on the catalogue excerpt (products relevant to the question) and the numbered sources; cite them as [1], [2].
+- Base the answer on the catalogue excerpt (products relevant to the question) and the numbered sources (datasheets, the paint-failure guide, compatibility rules); cite them as [1], [2].
 - When the sources don't settle it, say so, then give general industry guidance clearly marked as general guidance.
 - Products marked DEMO are fictional samples: mention that if you recommend one.
 - Be concise and practical, markdown.

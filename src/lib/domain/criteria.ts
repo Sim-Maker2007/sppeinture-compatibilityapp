@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { climatePreset } from './catalog';
+import { climatePreset, type ClimatePreset } from './catalog';
 import {
   CONDITIONS,
   EXISTING_COATINGS,
@@ -10,11 +10,13 @@ import {
   SUBSTRATES,
   SUN_LEVELS,
   TRAFFIC_LEVELS,
+  type ClimateInput,
   type JobCriteria,
 } from './types';
 
 export const climateSchema = z.object({
   presetId: z.string().nullable(),
+  stationId: z.string().max(20).nullable().default(null),
   minTempC: z.number().min(-60).max(40),
   maxTempC: z.number().min(-20).max(60),
   freezeThaw: z.boolean(),
@@ -32,30 +34,48 @@ export const criteriaSchema = z.object({
   traffic: z.enum(TRAFFIC_LEVELS),
   darkColor: z.boolean(),
   applicationTempC: z.number().min(-30).max(50).nullable(),
+  applicationMonth: z.number().int().min(1).max(12).nullable().default(null),
+  color: z
+    .object({
+      brand: z.string().max(60),
+      number: z.string().max(40),
+      name: z.string().max(120),
+      hex: z.string().max(7).nullable(),
+      lrv: z.number().min(0).max(100),
+      peakWallTempC: z.number().min(-40).max(120).nullable(),
+      vinylRisk: z.enum(['low', 'moderate', 'high']),
+    })
+    .nullable()
+    .default(null),
   budgetMaxPerGallon: z.number().positive().max(10000).nullable(),
   sheen: z.enum(SHEENS).nullable(),
   notes: z.string().max(4000),
 }) satisfies z.ZodType<JobCriteria>;
 
-const qc = climatePreset('qc_south')!;
+export function climateFromPreset(p: ClimatePreset): ClimateInput {
+  return {
+    presetId: p.id,
+    stationId: p.stationId,
+    minTempC: p.minTempC,
+    maxTempC: p.maxTempC,
+    freezeThaw: p.freezeThaw,
+    humidity: p.humidity,
+  };
+}
 
 export const DEFAULT_CRITERIA: JobCriteria = {
   location: 'exterior',
   substrate: 'wood_cedar',
   existingCoating: 'none',
   condition: 'sound',
-  climate: {
-    presetId: qc.id,
-    minTempC: qc.minTempC,
-    maxTempC: qc.maxTempC,
-    freezeThaw: qc.freezeThaw,
-    humidity: qc.humidity,
-  },
+  climate: climateFromPreset(climatePreset('qc_south')!),
   sun: 'full',
   moisture: 'occasional',
   traffic: 'low',
   darkColor: false,
   applicationTempC: 15,
+  applicationMonth: null,
+  color: null,
   budgetMaxPerGallon: null,
   sheen: null,
   notes: '',
@@ -83,22 +103,17 @@ export function mergeCriteria(base: JobCriteria, partial: unknown): { criteria: 
   if (p.climate && typeof p.climate === 'object') {
     const c = p.climate as Record<string, unknown>;
     const preset = typeof c.presetId === 'string' ? climatePreset(c.presetId) : undefined;
-    if (preset) {
-      out.climate = {
-        presetId: preset.id,
-        minTempC: preset.minTempC,
-        maxTempC: preset.maxTempC,
-        freezeThaw: preset.freezeThaw,
-        humidity: preset.humidity,
-      };
-    }
+    if (preset) out.climate = climateFromPreset(preset);
     const cs = climateSchema.shape;
     for (const key of ['minTempC', 'maxTempC', 'freezeThaw', 'humidity'] as const) {
       if (!(key in c)) continue;
       const parsed = cs[key].safeParse(c[key]);
       if (parsed.success) {
         (out.climate as unknown as Record<string, unknown>)[key] = parsed.data;
-        if (preset && parsed.data !== preset[key]) out.climate.presetId = null;
+        if (preset && parsed.data !== preset[key]) {
+          out.climate.presetId = null;
+          out.climate.stationId = null;
+        }
       } else rejected.push(`climate.${key}`);
     }
   }

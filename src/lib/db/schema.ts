@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { Category, Chemistry, Feature, ManufacturerSystem, Ratings, Sheen, Substrate } from '../domain/types';
+import type { Category, Chemistry, Feature, ManufacturerSystem, RatingKey, Ratings, Sheen, SiteLimits, Substrate, TestResult } from '../domain/types';
+import type { ClimateMonth, ClimateStation } from '../domain/climate';
 
 export const products = sqliteTable('products', {
   id: text('id').primaryKey(),
@@ -26,6 +27,9 @@ export const products = sqliteTable('products', {
   excludedSubstrates: text('excluded_substrates', { mode: 'json' }).$type<Substrate[]>().notNull().default(sql`'[]'`),
   systems: text('manufacturer_systems', { mode: 'json' }).$type<ManufacturerSystem[]>().notNull().default(sql`'[]'`),
   tier: text('tier'),
+  testResults: text('test_results', { mode: 'json' }).$type<TestResult[]>().notNull().default(sql`'[]'`),
+  ratingEvidence: text('rating_evidence', { mode: 'json' }).$type<Partial<Record<RatingKey, string>>>().notNull().default(sql`'{}'`),
+  siteLimits: text('site_limits', { mode: 'json' }).$type<SiteLimits | null>(),
   notes: text('notes'),
   datasheetUrl: text('datasheet_url'),
   datasheetFile: text('datasheet_file'),
@@ -76,4 +80,45 @@ export type ProductInsert = typeof products.$inferInsert;
 export const meta = sqliteTable('meta', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
+});
+
+/** Colour catalogue (from data packages): LRV and estimated heat in sun. */
+export const colors = sqliteTable(
+  'colors',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    brand: text('brand').notNull(),
+    number: text('number').notNull(),
+    name: text('name').notNull(),
+    hex: text('hex'),
+    lrv: real('lrv').notNull(),
+    lrvSource: text('lrv_source'),
+    peakWallTempC: real('peak_wall_temp_c'),
+    vinylRisk: text('vinyl_risk').$type<'low' | 'moderate' | 'high'>().notNull(),
+    exterior: integer('exterior', { mode: 'boolean' }).notNull().default(true),
+    search: text('search').notNull(),
+  },
+  (t) => [index('colors_search_idx').on(t.search)],
+);
+
+/** Environment Canada climate normals per station (from data packages). */
+export const climateStations = sqliteTable('climate_stations', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  province: text('province').notNull(),
+  lat: real('lat').notNull(),
+  lon: real('lon').notNull(),
+  summary: text('summary', { mode: 'json' }).$type<ClimateStation>().notNull(),
+  months: text('months', { mode: 'json' }).$type<ClimateMonth[]>().notNull(),
+});
+
+/** Paint failure guide (symptoms, causes, prevention, repair), EN/FR. */
+export const failureModes = sqliteTable('failure_modes', {
+  id: text('id').primaryKey(),
+  nameEn: text('name_en').notNull(),
+  nameFr: text('name_fr'),
+  symptoms: text('symptoms'),
+  causes: text('causes'),
+  prevention: text('prevention'),
+  repair: text('repair'),
 });

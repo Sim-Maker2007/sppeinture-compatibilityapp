@@ -3,6 +3,7 @@ import { DEFAULT_CRITERIA, mergeCriteria } from '../domain/criteria';
 import { SAMPLE_PRODUCTS } from '../domain/sample-products';
 import type { JobCriteria, Product } from '../domain/types';
 import { explainDelta, recommend } from './recommend';
+import { siteSteps } from './prep';
 import { computeRequirements, evaluateSystem } from './score';
 
 const byId = (id: string): Product => {
@@ -11,7 +12,7 @@ const byId = (id: string): Product => {
   return p;
 };
 const job = (patch: Partial<JobCriteria>): JobCriteria => ({ ...DEFAULT_CRITERIA, ...patch });
-const INTERIOR = { presetId: 'interior', minTempC: 15, maxTempC: 28, freezeThaw: false, humidity: 'moderate' as const };
+const INTERIOR = { presetId: 'interior', stationId: null, minTempC: 15, maxTempC: 28, freezeThaw: false, humidity: 'moderate' as const };
 
 describe('requirements', () => {
   it('vinyl siding in a Québec climate needs maximum flexibility', () => {
@@ -173,7 +174,8 @@ describe('mergeCriteria', () => {
     expect(criteria.substrate).toBe('vinyl_siding');
     expect(criteria.sun).toBe(DEFAULT_CRITERIA.sun);
     expect(criteria.budgetMaxPerGallon).toBe(55);
-    expect(criteria.climate.minTempC).toBe(-40);
+    expect(criteria.climate.minTempC).toBe(-21);
+    expect(criteria.climate.stationId).toBe('5023222');
     expect(rejected).toContain('sun');
   });
 });
@@ -274,5 +276,47 @@ describe('datasheet data from manufacturers', () => {
     const r = recommend(job({ substrate: 'fiber_cement' }), [flat, satin]);
     expect(r.systems).toHaveLength(1);
     expect(r.systems[0].otherSheens).toEqual([r.systems[0].finish.id === 'd-flat' ? 'satin' : 'flat']);
+  });
+});
+
+describe('climate stations and colours', () => {
+  const climate = (min: number, max: number) => ({ presetId: null, stationId: null, minTempC: min, maxTempC: max, freezeThaw: true, humidity: 'moderate' as const });
+
+  it('seasonal swing (monthly means) sets the extra flexibility needed', () => {
+    const flex = (min: number, max: number) => computeRequirements(job({ substrate: 'wood_softwood', climate: climate(min, max) })).flexibility;
+    expect(flex(-14, 26)).toBe(4); // Montréal: 3 + 1
+    expect(flex(-9, 27)).toBe(3.5); // Toronto: 3 + 0.5
+    expect(flex(-9, 21)).toBe(3); // St. John's: 3
+  });
+
+  it('a chosen colour sets the vinyl heat risk; vinyl-safe still needs a palette colour', () => {
+    const dark = { brand: 'SW', number: 'SW 6258', name: 'Tricorn Black', hex: '#2F2F30', lrv: 3, peakWallTempC: 72, vinylRisk: 'high' as const };
+    const light = { ...dark, number: 'SW 7015', name: 'Repose Gray', lrv: 58.5, peakWallTempC: 49, vinylRisk: 'low' as const };
+    const c = job({ substrate: 'vinyl_siding', color: dark });
+    const plain = evaluateSystem(c, byId('sample-ext-standard-acrylic'), null);
+    expect(plain.limitedBy).toBe('heat');
+    expect(plain.factors.find((f) => f.key === 'heat')!.note).toMatch(/LRV 3, about 72 °C/);
+    const safe = evaluateSystem(c, byId('sample-ext-premium-acrylic'), null);
+    expect(safe.factors.find((f) => f.key === 'heat')!.score).toBe(80);
+    expect(safe.factors.find((f) => f.key === 'heat')!.note).toMatch(/vinyl-safe palette/);
+    const lightSys = evaluateSystem(job({ substrate: 'vinyl_siding', color: light }), byId('sample-ext-standard-acrylic'), null);
+    expect(lightSys.factors.find((f) => f.key === 'heat')!.score).toBe(100);
+  });
+});
+
+describe('month-specific site advice', () => {
+  it('warns about morning dew and short latex seasons', () => {
+    const steps = siteSteps(
+      {
+        stationLabel: 'Montreal, QC',
+        month: { month: 11, meanMaxC: 6, meanMinC: -2, rh0600Pct: 88, rh1500Pct: 70, dawnMarginC: -1.5, freezeThawDays: 12, paintDaysLatex: 4, paintDaysLowTempLatex: 14, rainDays: 12 },
+      },
+      null,
+    ).map((s) => s.text);
+    expect(steps.join(' ')).toMatch(/In Nov near Montreal, QC: average high 6 °C/);
+    expect(steps.join(' ')).toMatch(/morning dew is normal/);
+    expect(steps.join(' ')).toMatch(/Only about 4 days .* about 14 with a low-temperature product/);
+    expect(steps.join(' ')).toMatch(/humidity averages 88 %/);
+    expect(steps.join(' ')).toMatch(/below freezing/);
   });
 });

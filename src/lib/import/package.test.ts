@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { cleanLimitations, convertPackage, unzipPackage, type PackageTables, type Row } from './package';
+import { cleanLimitations, convertPackage, measuredRatings, unzipPackage, type PackageTables, type Row } from './package';
 
 const base: Row = {
   product_id: 'X-1',
@@ -135,5 +135,90 @@ describe('unzipPackage', () => {
 
   it('rejects files that are not a data package', () => {
     expect(() => unzipPackage(zipSync({ 'other.txt': strToU8('x') }))).toThrow(/products.csv/);
+  });
+});
+
+describe('v2 package data', () => {
+  it('turns published tests into ratings, within one level of the typical value', () => {
+    const acrylic = { flexibility: 4, uv: 4, moisture: 4, abrasion: 3, mildew: 3, breathability: 4 };
+    const m = measuredRatings(
+      [
+        { test: 'elongation_pct', value: 350, unit: '%', method: 'ASTM D2370' },
+        { test: 'perm_rating', value: 1.5, unit: 'perms', method: null },
+        { test: 'scrub_cycles', value: 800, unit: 'cycles', method: 'ASTM D2486' },
+        { test: 'scrub_cycles', value: 2500, unit: 'cycles', method: 'ASTM D2486' },
+        { test: 'flexibility_mandrel', value: 0.125, unit: 'inch', method: null },
+      ],
+      acrylic,
+    );
+    expect(m.flexibility).toEqual({ rating: 5, evidence: 'Measured: elongation 350 %, ASTM D2370' });
+    expect(m.breathability?.rating).toBe(3); // raw 2, kept within 1 of 4
+    expect(m.breathability?.evidence).toMatch(/kept within 1 level/);
+    expect(m.abrasion?.rating).toBe(4); // best scrub result (5) kept within 1 of 3
+    expect(m).not.toHaveProperty('uv');
+  });
+
+  it('reads extended specs: max temperature, immersion (unless contradicted), site limits', () => {
+    const [a, b] = convert([{}, {}], {
+      specsExt: [
+        { product_id: 'X-1', max_app_temp_c: '32.2', immersion_rated: '1', not_for_immersion: '0', max_rh_pct: '85', freeze_sensitive: '1' },
+        { product_id: 'X-2', immersion_rated: '1', not_for_immersion: '1' },
+      ],
+      testResults: [{ product_id: 'X-1', test: 'perm_rating', value: '25', unit: 'perms', method: '' }],
+    });
+    expect(a.maxAppTempC).toBe(32.2);
+    expect(a.features).toContain('immersion_rated');
+    expect(a.siteLimits).toMatchObject({ maxRhPct: 85, freezeSensitive: true });
+    expect(a.testResults).toEqual([{ test: 'perm_rating', value: 25, unit: 'perms', method: null }]);
+    expect(a.ratings.breathability).toBe(5);
+    expect(a.ratingEvidence.breathability).toMatch(/Measured: vapour permeability 25/);
+    expect(b.features).not.toContain('immersion_rated');
+    expect(b.siteLimits).toBeNull();
+  });
+
+  it('converts colours, climate stations and the failure guide', () => {
+    const pkg = convertPackage(
+      tables([{}], {
+        colors: [
+          { brand: 'SW', color_number: 'SW 7015', color_name: 'Repose Gray', hex: 'CCC9C0', lrv: '58.5', vinyl_distortion_risk_est: 'low', peak_wall_temp_c_at_32c_est: '49' },
+          { brand: 'SW', color_number: 'SW 6258', color_name: 'Tricorn Black', hex: '2F2F30', lrv: '3', vinyl_distortion_risk_est: 'high', peak_wall_temp_c_at_32c_est: '72' },
+          { brand: 'SW', color_number: 'X', color_name: 'No LRV', hex: '', lrv: '' },
+        ],
+        climateStations: [{ climate_id: '7025250', station_name: 'MONTREAL', province: 'QC', lat: '45.5', lon: '-73.7', coldest_month_mean_min_c: '-14', warmest_month_mean_max_c: '26.3', annual_freeze_thaw_days_est: '74', exterior_latex_season_months: '5|6|7|8|9' }],
+        climateMonthly: [
+          { climate_id: '7025250', month: '7', mean_max_c: '26', mean_min_c: '16', rh_0600_pct: '80', rh_1500_pct: '60', dawn_condensation_margin_c: '1.5' },
+          { climate_id: '7025250', month: '10', mean_max_c: '13', mean_min_c: '4', rh_0600_pct: '84', rh_1500_pct: '62', dawn_condensation_margin_c: '-1.1' },
+        ],
+        failureModes: [{ failure_id: 'blistering', name_en: 'Blistering', name_fr: 'Cloquage', symptoms: 'Bubbles', causes: 'Moisture', prevention: '', repair: '' }],
+      }),
+    );
+    expect(pkg.colors.map((c) => [c.number, c.lrv, c.vinylRisk, c.hex])).toEqual([
+      ['SW 7015', 58.5, 'low', '#CCC9C0'],
+      ['SW 6258', 3, 'high', '#2F2F30'],
+    ]);
+    expect(pkg.stations[0].station).toMatchObject({ id: '7025250', latexSeasonMonths: [5, 6, 7, 8, 9], paintingSeasonRhPct: 71.5 });
+    expect(pkg.stations[0].months.map((m) => m.month)).toEqual([7, 10]);
+    expect(pkg.failureModes[0]).toMatchObject({ id: 'blistering', nameFr: 'Cloquage', prevention: null });
+  });
+});
+
+describe('climate humidity borrowing', () => {
+  it('fills humidity and dew data from the nearest station that measures them', () => {
+    const pkg = convertPackage(
+      tables([{}], {
+        climateStations: [
+          { climate_id: 'A', station_name: 'AIRPORT', province: 'QC', lat: '45.5', lon: '-73.7' },
+          { climate_id: 'B', station_name: 'VILLAGE', province: 'QC', lat: '45.4', lon: '-72.7' },
+        ],
+        climateMonthly: [
+          { climate_id: 'A', month: '6', rh_0600_pct: '84', rh_1500_pct: '56', dawn_condensation_margin_c: '-0.8' },
+          { climate_id: 'B', month: '6', mean_max_c: '25' },
+        ],
+      }),
+    );
+    const village = pkg.stations.find((s) => s.station.id === 'B')!;
+    expect(village.station.paintingSeasonRhPct).toBe(70);
+    expect(village.station.humidityFrom).toMatch(/^AIRPORT \(\d+ km\)$/);
+    expect(village.months[0]).toMatchObject({ meanMaxC: 25, rh0600Pct: 84, dawnMarginC: -0.8 });
   });
 });

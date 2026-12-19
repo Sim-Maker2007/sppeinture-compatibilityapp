@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { askQuestion } from '@/lib/ai/tasks';
 import { handler, readJson } from '@/lib/api';
-import { listProducts, listRules, searchPassages } from '@/lib/db/queries';
+import { listFailureModes, listProducts, listRules, searchPassages } from '@/lib/db/queries';
 import { bm25 } from '@/lib/search/text';
 import { CHEMISTRY_INFO, existingLabel, SUBSTRATE_INFO } from '@/lib/domain/catalog';
 import type { ExistingCoating, Substrate } from '@/lib/domain/types';
@@ -12,7 +12,23 @@ export const POST = handler(async (req: Request) => {
   const question = z.string().trim().min(3).max(2000).parse(body.question);
   const lang = body.lang === 'fr' || body.lang === 'en' ? body.lang : 'auto';
 
-  const [products, passages, ruleRows] = await Promise.all([listProducts(), searchPassages(question, { limit: 6 }), listRules()]);
+  const [products, passages, ruleRows, failures] = await Promise.all([
+    listProducts(),
+    searchPassages(question, { limit: 6 }),
+    listRules(),
+    listFailureModes(),
+  ]);
+  const guides = failures.map((f) => ({
+    title: f.nameFr ? `${f.nameEn} / ${f.nameFr}` : f.nameEn,
+    text: [
+      f.symptoms && `Symptoms: ${f.symptoms}`,
+      f.causes && `Causes: ${f.causes}`,
+      f.prevention && `Prevention: ${f.prevention}`,
+      f.repair && `Repair: ${f.repair}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  }));
   const rules = ruleRows
     .filter((r) => r.note)
     .map((r) => {
@@ -34,6 +50,7 @@ export const POST = handler(async (req: Request) => {
     products: relevant.length ? relevant : active.slice(0, 40),
     passages,
     rules,
+    guides,
     lang,
   });
   return NextResponse.json(result);

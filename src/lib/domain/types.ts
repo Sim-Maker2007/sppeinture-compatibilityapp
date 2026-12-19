@@ -130,6 +130,12 @@ export interface Product {
   systems: ManufacturerSystem[];
   /** Market positioning (premium, contractor, builder…) when known. Informational. */
   tier: string | null;
+  /** Test results published on the datasheet (ASTM…), when any. */
+  testResults: TestResult[];
+  /** Where each non-default rating comes from (a test result, the tier estimate…). */
+  ratingEvidence: Partial<Record<RatingKey, string>>;
+  /** Application / site limits from the datasheet. */
+  siteLimits: SiteLimits | null;
   notes: string | null;
   datasheetUrl: string | null;
   isSample: boolean;
@@ -150,8 +156,39 @@ export interface ManufacturerSystem {
   selfPriming: boolean;
 }
 
+export interface TestResult {
+  test: string;
+  value: number;
+  unit: string;
+  method: string | null;
+}
+
+export interface SiteLimits {
+  maxRhPct: number | null;
+  dewPointMarginC: number | null;
+  substrateMoistureMaxPct: number | null;
+  substratePhMax: number | null;
+  masonryCureDaysMin: number | null;
+  maxRecoatHours: number | null;
+  freezeSensitive: boolean;
+}
+
+/** A specific colour chosen for the job (from the colour catalogue). */
+export interface ColorChoice {
+  brand: string;
+  number: string;
+  name: string;
+  hex: string | null;
+  lrv: number;
+  /** Estimated peak wall surface temperature in full sun at 32 °C air. */
+  peakWallTempC: number | null;
+  vinylRisk: 'low' | 'moderate' | 'high';
+}
+
 export interface ClimateInput {
   presetId: string | null;
+  /** Environment Canada station the climate figures come from, when picked. */
+  stationId: string | null;
   minTempC: number;
   maxTempC: number;
   freezeThaw: boolean;
@@ -171,6 +208,10 @@ export interface JobCriteria {
   darkColor: boolean;
   /** Expected air/surface temperature on application day. */
   applicationTempC: number | null;
+  /** Month of application (1–12), used with the station's monthly climate. */
+  applicationMonth: number | null;
+  /** The exact colour, when chosen (drives heat / vinyl risk instead of darkColor). */
+  color: ColorChoice | null;
   /** Maximum price per gallon for the finish coat. */
   budgetMaxPerGallon: number | null;
   sheen: Sheen | null;

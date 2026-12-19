@@ -5,10 +5,10 @@ import type { LibSQLDatabase } from 'drizzle-orm/libsql';
 import { DEFAULT_EXISTING_RULES, DEFAULT_SUBSTRATE_RULES } from '../domain/rules-seed';
 import { SAMPLE_PRODUCTS } from '../domain/sample-products';
 import { CHEMISTRIES, EXISTING_RULE_TARGETS, SUBSTRATES } from '../domain/types';
-import { convertPackage, unzipPackage, type ConvertedProduct } from '../import/package';
-import { chunkText } from '../search/text';
+import { convertPackage, unzipPackage, type ConvertedPackage } from '../import/package';
+import { chunkText, normalize } from '../search/text';
 import * as schema from './schema';
-import { datasheetChunks, products } from './schema';
+import { climateStations, colors, datasheetChunks, failureModes, products } from './schema';
 
 type DB = LibSQLDatabase<typeof schema>;
 
@@ -84,8 +84,7 @@ export async function seedPackageOnce(db: DB): Promise<void> {
   }
   const t0 = Date.now();
   console.log('[seed] Loading the bundled manufacturer catalogue (first start only)…');
-  const { products } = convertPackage(unzipPackage(new Uint8Array(fs.readFileSync(BUNDLED_PACKAGE))));
-  const r = await applyPackageWith(db, products);
+  const r = await applyPackageWith(db, convertPackage(unzipPackage(new Uint8Array(fs.readFileSync(BUNDLED_PACKAGE)))));
   await markDone(new Date().toISOString());
   // The real catalogue replaces the demo products.
   await db.insert(schema.meta).values({ key: 'samples_seeded', value: 'replaced by data package' }).onConflictDoNothing();
@@ -97,13 +96,43 @@ export async function seedPackageOnce(db: DB): Promise<void> {
  * On refresh, facts from the datasheets are updated while your own judgement is
  * kept: price, ratings, notes, active, category, chemistry and interior/exterior.
  */
-export async function applyPackageWith(db: DB, items: ConvertedProduct[]) {
+export async function applyPackageWith(db: DB, pkg: Pick<ConvertedPackage, 'products' | 'colors' | 'stations' | 'failureModes'>) {
   const existing = new Set((await db.select({ id: products.id }).from(products)).map((r) => r.id));
   let created = 0;
   let updated = 0;
   let passages = 0;
   await db.transaction(async (tx) => {
-    for (const { product: p, datasheetText } of items) {
+    // Reference tables are replaced as a whole, only when the package has them.
+    if (pkg.colors.length) {
+      await tx.delete(colors);
+      for (let i = 0; i < pkg.colors.length; i += 200) {
+        await tx.insert(colors).values(
+          pkg.colors.slice(i, i + 200).map((c) => ({ ...c, search: normalize(`${c.brand} ${c.number} ${c.number.replace(/[^0-9a-z]/gi, '')} ${c.name}`) })),
+        );
+      }
+    }
+    if (pkg.stations.length) {
+      await tx.delete(climateStations);
+      for (let i = 0; i < pkg.stations.length; i += 100) {
+        await tx.insert(climateStations).values(
+          pkg.stations.slice(i, i + 100).map(({ station: s, months }) => ({
+            id: s.id,
+            name: s.name,
+            province: s.province,
+            lat: s.lat,
+            lon: s.lon,
+            summary: s,
+            months,
+          })),
+        );
+      }
+    }
+    if (pkg.failureModes.length) {
+      await tx.delete(failureModes);
+      await tx.insert(failureModes).values(pkg.failureModes);
+    }
+
+    for (const { product: p, datasheetText } of pkg.products) {
       const now = new Date();
       if (existing.has(p.id)) {
         await tx
@@ -124,6 +153,9 @@ export async function applyPackageWith(db: DB, items: ConvertedProduct[]) {
             excludedSubstrates: p.excludedSubstrates,
             systems: p.systems,
             tier: p.tier,
+            maxAppTempC: p.maxAppTempC,
+            testResults: p.testResults,
+            siteLimits: p.siteLimits,
             datasheetUrl: p.datasheetUrl,
             datasheetText,
             updatedAt: now,

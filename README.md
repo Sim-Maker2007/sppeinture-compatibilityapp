@@ -43,24 +43,39 @@ still empty from the datasheet: it never overwrites a value from your file.
 
 ### The bundled manufacturer catalogue
 
-`seed/paint_compat_db.zip` is a datasheet extraction for **MF Paints, Sherwin-Williams and Benjamin Moore**
-(727 technical data sheets, extracted 2026-12-18). On first start with an empty database it is loaded
-automatically: 583 products active in the advisor, the manufacturers' own primer → finish systems per
-substrate, "do not use on" exclusions, and the full datasheet text indexed for search. Products that
-aren't paint systems (hardeners, cleaners, line-marking paint, roof coatings), discontinued ones, and
-ones missing their chemistry or interior/exterior use are imported **inactive**, with the reason in
-their notes.
+`seed/paint_compat_db.zip` (v2) is a datasheet extraction for **MF Paints, Sherwin-Williams and Benjamin Moore**
+(727 technical data sheets, extracted 2026-12-18, extended 2026-12-19). On first start with an empty database it
+is loaded automatically:
+
+- **583 products active in the advisor**, with the manufacturers' own primer → finish systems per substrate,
+  "do not use on" exclusions, maximum application temperatures (278 products), datasheet application limits
+  (max humidity, dew-point margin, masonry cure time…), published test results, and the full datasheet text
+  indexed for search. Products that aren't paint systems (hardeners, cleaners, line-marking paint, roof
+  coatings), discontinued ones, and ones missing their chemistry or interior/exterior use are imported
+  **inactive**, with the reason in their notes.
+- **7,306 colours** (SW, BM, MF) with LRV and estimated surface temperature in sun: picking the colour on the
+  Advisor sets the heat / vinyl-warping risk instead of a "dark colour" checkbox.
+- **354 Environment Canada climate stations** (1981–2010 normals; QC, ON, Atlantic, MB): pick a town (or "use my
+  location") and the painting month. The month fills the expected temperature and adds advice on morning dew,
+  humidity and how many days are warm enough for latex. Stations that don't measure humidity borrow it from
+  the nearest one that does (within 150 km), and say so.
+- **A paint-failure guide** (32 defects, EN/FR: blistering, saponification, tannin bleed…) used as a source on
+  the Ask page.
 
 What the import uses, and what it doesn't:
 
 - **Used: facts from the datasheets.** Specs, sheens, recommended and excluded surfaces, manufacturer systems,
-  MPI numbers and datasheet text. Surfaces mentioned in the sheets were detected automatically, so lists can be
-  partial: a surface that isn't listed is treated as neutral, not as a negative.
-- **Estimated: the 1–5 ratings.** They start from each chemistry's typical value, adjusted by the package's
-  market tier (premium +0.5 UV/wear, contractor −0.5 UV, builder −1 UV). They are stored on each product,
-  marked in its notes, and editable.
-- **Not imported: the package's own rule tables** (its "EPI" scores). The app keeps its own compatibility
-  rules, editable on the Compatibility rules page, so there is one source of truth.
+  limits, MPI numbers, test results and datasheet text. Surfaces mentioned in the sheets were detected
+  automatically, so lists can be partial: a surface that isn't listed is treated as neutral, not as a negative.
+- **Ratings (1–5): measured where possible, otherwise estimated.** Published tests set them for 129 products
+  (elongation → flexibility, perm rating → breathability, scrub / Taber → wear, humidity / salt-spray hours →
+  moisture), kept within one level of the chemistry's typical value so a mis-read number can't swing a result.
+  Otherwise they start from the chemistry's typical value adjusted by market tier (premium +0.5 UV/wear,
+  contractor −0.5 UV, builder −1 UV). The source of each rating is shown on the product page and in
+  "Why this score?".
+- **Not imported:** the package's own rule tables (its "EPI" scores: the app keeps one editable set of
+  compatibility rules), and its regulation, corrosion (ISO), wood-species, chemical-resistance and SDS tables
+  (useful later; see Ideas).
 - **Not in the package: prices.** Add them with a CSV of `brand, code, price_per_gallon` (Import CSV) to enable
   the budget comparisons.
 
@@ -144,6 +159,11 @@ src/app/          pages and API routes
 ```
 
 ## Ideas for next steps
+
+- **Canadian VOC check**: the package has the federal limits (SOR/2009-264); Sherwin-Williams sheets are US
+  versions. Needs a reviewed mapping from products to regulation categories before it can warn reliably.
+- **Wood species** (paintability class, shrinkage) and **corrosivity / ISO 12944** tables for metal work:
+  extra inputs for wood siding and steel jobs.
 
 - **Job outcome tracking**: log what was applied where and how it held after 1–3 years, then use it to calibrate the rules.
 - French UI (the AI already answers in French).

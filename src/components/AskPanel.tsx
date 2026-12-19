@@ -6,7 +6,7 @@ import { Alert, apiFetch, Markdown, Spinner } from './ui';
 
 interface Source {
   n: number;
-  kind: 'datasheet' | 'rule';
+  kind: 'datasheet' | 'rule' | 'guide';
   title: string;
   productId?: string;
   text: string;
@@ -17,6 +17,7 @@ const EXAMPLES = [
   'Can I put latex over old oil-based paint on exterior trim?',
   'Quel produit appliquer à 5 °C en novembre sur du fibrociment?',
   'What is the recoat time of our elastomeric coating in cold weather?',
+  'Pourquoi la peinture cloque sur le revêtement de bois?',
 ];
 
 export function AskPanel({ aiEnabled, passageCount }: { aiEnabled: boolean; passageCount: number }) {
@@ -98,7 +99,7 @@ export function AskPanel({ aiEnabled, passageCount }: { aiEnabled: boolean; pass
                   <li key={s.n}>
                     <details>
                       <summary className="cursor-pointer text-slate-600">
-                        [{s.n}] {s.kind === 'rule' ? 'Rule: ' : ''}
+                        [{s.n}] {s.kind === 'rule' ? 'Rule: ' : s.kind === 'guide' ? 'Failure guide: ' : ''}
                         {s.productId ? (
                           <Link className="text-brand-600 hover:underline" href={`/products/${s.productId}`}>
                             {s.title}

@@ -1,6 +1,7 @@
 import { unzipSync } from 'fflate';
 import { CHEMISTRY_INFO } from '../domain/catalog';
-import type { Category, Chemistry, Feature, ManufacturerSystem, Product, Ratings, Sheen, Substrate } from '../domain/types';
+import { distanceKm, type ClimateMonth, type ClimateStation } from '../domain/climate';
+import type { Category, Chemistry, Feature, ManufacturerSystem, Product, RatingKey, Ratings, Sheen, SiteLimits, Substrate, TestResult } from '../domain/types';
 import { RATING_KEYS } from '../domain/types';
 import { parseCsv } from './csv';
 import { inferChemistry, mapSheens, parseUse } from './normalize';
@@ -25,6 +26,43 @@ export interface PackageTables {
   mpiCategories: Row[];
   /** product_id → datasheet text */
   fulltext: Map<string, string>;
+  // v2 extensions (empty when the package doesn't have them)
+  specsExt?: Row[];
+  testResults?: Row[];
+  colors?: Row[];
+  climateStations?: Row[];
+  climateMonthly?: Row[];
+  failureModes?: Row[];
+}
+
+export interface ConvertedColor {
+  brand: string;
+  number: string;
+  name: string;
+  hex: string | null;
+  lrv: number;
+  lrvSource: string | null;
+  peakWallTempC: number | null;
+  vinylRisk: 'low' | 'moderate' | 'high';
+  exterior: boolean;
+}
+
+export interface ConvertedFailureMode {
+  id: string;
+  nameEn: string;
+  nameFr: string | null;
+  symptoms: string | null;
+  causes: string | null;
+  prevention: string | null;
+  repair: string | null;
+}
+
+export interface ConvertedPackage {
+  products: ConvertedProduct[];
+  colors: ConvertedColor[];
+  stations: { station: ClimateStation; months: ClimateMonth[] }[];
+  failureModes: ConvertedFailureMode[];
+  report: PackageReport;
 }
 
 export interface ConvertedProduct {
@@ -44,6 +82,12 @@ export interface PackageReport {
   exclusions: number;
   /** Package substrates that have no equivalent in the app (and how often they appeared). */
   unmappedSubstrates: Record<string, number>;
+  /** Products with at least one rating backed by a published test result. */
+  measuredRatings: number;
+  maxAppTempFilled: number;
+  colors: number;
+  stations: number;
+  failureModes: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,10 +131,30 @@ export function readPackage(files: Record<string, string>): PackageTables {
     productMpi: tableFromCsv(find('csv/product_mpi.csv') ?? ''),
     mpiCategories: tableFromCsv(find('csv/mpi_categories.csv') ?? ''),
     fulltext: parseJsonl(find('tds_fulltext.jsonl') ?? ''),
+    specsExt: tableFromCsv(find('csv/product_specs_ext.csv') ?? ''),
+    testResults: tableFromCsv(find('csv/product_test_results.csv') ?? ''),
+    colors: tableFromCsv(find('csv/colors.csv') ?? ''),
+    climateStations: tableFromCsv(find('csv/climate_stations.csv') ?? ''),
+    climateMonthly: tableFromCsv(find('csv/climate_monthly.csv') ?? ''),
+    failureModes: tableFromCsv(find('csv/failure_modes.csv') ?? ''),
   };
 }
 
-const WANTED = ['csv/products.csv', 'csv/product_substrates.csv', 'csv/product_systems.csv', 'csv/product_mpi.csv', 'csv/mpi_categories.csv', 'tds_fulltext.jsonl'];
+export const PACKAGE_FILES = [
+  'csv/products.csv',
+  'csv/product_substrates.csv',
+  'csv/product_systems.csv',
+  'csv/product_mpi.csv',
+  'csv/mpi_categories.csv',
+  'csv/product_specs_ext.csv',
+  'csv/product_test_results.csv',
+  'csv/colors.csv',
+  'csv/climate_stations.csv',
+  'csv/climate_monthly.csv',
+  'csv/failure_modes.csv',
+  'tds_fulltext.jsonl',
+];
+const WANTED = PACKAGE_FILES;
 
 export function unzipPackage(zip: Uint8Array): PackageTables {
   let entries: Record<string, Uint8Array>;
@@ -209,7 +273,7 @@ export function cleanLimitations(text: string): string {
 // Conversion
 // ---------------------------------------------------------------------------
 
-export function convertPackage(t: PackageTables): { products: ConvertedProduct[]; report: PackageReport } {
+export function convertPackage(t: PackageTables): ConvertedPackage {
   const report: PackageReport = {
     total: 0,
     active: 0,
@@ -221,7 +285,15 @@ export function convertPackage(t: PackageTables): { products: ConvertedProduct[]
     selfPriming: 0,
     exclusions: 0,
     unmappedSubstrates: {},
+    measuredRatings: 0,
+    maxAppTempFilled: 0,
+    colors: 0,
+    stations: 0,
+    failureModes: 0,
   };
+  const specsById = new Map((t.specsExt ?? []).map((s) => [s.product_id, s]));
+  const testsById = new Map<string, Row[]>();
+  for (const tr of t.testResults ?? []) testsById.set(tr.product_id, [...(testsById.get(tr.product_id) ?? []), tr]);
   const ids = new Set(t.products.map((p) => p.product_id));
 
   const listed = new Map<string, string[]>();
@@ -314,20 +386,53 @@ export function convertPackage(t: PackageTables): { products: ConvertedProduct[]
     if (/breathab|vapou?r[- ]permeable/.test(prose)) features.add('breathable');
     if (/high[- ]build/.test(prose) || /high[- ]build/i.test(name)) features.add('high_build');
 
-    // Ratings: estimates from tier and family, stored as editable overrides.
+    // Extended datasheet fields (v2 packages)
+    const spec = specsById.get(id);
+    if (spec?.immersion_rated === '1' && spec.not_for_immersion !== '1') features.add('immersion_rated');
+    if (spec?.cold_weather_product === '1' && (num(r.min_app_temp_c) ?? 99) <= 5) features.add('low_temp');
+    const siteLimits = spec ? toSiteLimits(spec) : null;
+    const maxAppTempC = num(spec?.max_app_temp_c);
+    if (maxAppTempC !== null) report.maxAppTempFilled++;
+
+    // Published test results
+    const testResults: TestResult[] = [];
+    for (const tr of testsById.get(id) ?? []) {
+      const value = num(tr.value);
+      if (value !== null && tr.test) testResults.push({ test: tr.test, value, unit: tr.unit || '', method: tr.method || null });
+    }
+
+    // Ratings: measured where the datasheet publishes a test, otherwise tier estimates.
     const ratings: Partial<Ratings> = {};
+    const ratingEvidence: Partial<Record<RatingKey, string>> = {};
     const baseline = chemistry ? CHEMISTRY_INFO[chemistry].baseline : null;
     const tierNote: string[] = [];
     if (baseline) {
+      const measured = measuredRatings(testResults, baseline);
+      if (Object.keys(measured).length) report.measuredRatings++;
       const fam = FAMILY_RATINGS[r.coating_family] ?? {};
       const tier = TIER_OFFSETS[r.tier] ?? {};
+      let tierUsed = false;
       for (const k of RATING_KEYS) {
-        let v = fam[k] ?? baseline[k];
-        if (tier[k]) v += tier[k]!;
-        if (k === 'abrasion' && yes(r.scrub_resistant)) v = Math.max(v, 4);
+        let v: number;
+        if (measured[k]) {
+          v = measured[k]!.rating;
+          ratingEvidence[k] = measured[k]!.evidence;
+        } else {
+          v = fam[k] ?? baseline[k];
+          if (tier[k]) {
+            v += tier[k]!;
+            tierUsed = true;
+            ratingEvidence[k] = `${r.tier} tier (estimate)`;
+          }
+          if (k === 'abrasion' && yes(r.scrub_resistant) && v < 4) {
+            v = 4;
+            ratingEvidence[k] = 'datasheet says scrub resistant';
+          }
+        }
         if (clampRating(v) !== baseline[k]) ratings[k] = clampRating(v);
+        else delete ratingEvidence[k];
       }
-      if (TIER_OFFSETS[r.tier]) tierNote.push(`Ratings adjusted for the ${r.tier} tier (estimate).`);
+      if (tierUsed) tierNote.push(`Some ratings adjusted for the ${r.tier} tier (estimate).`);
     }
 
     // Substrates
@@ -411,7 +516,7 @@ export function convertPackage(t: PackageTables): { products: ConvertedProduct[]
       volumeSolidsPct: num(r.volume_solids_pct),
       vocGL: num(r.voc_g_l),
       minAppTempC: num(r.min_app_temp_c),
-      maxAppTempC: null,
+      maxAppTempC,
       recoatHours: num(r.recoat_hr),
       features: [...features],
       ratings,
@@ -419,6 +524,9 @@ export function convertPackage(t: PackageTables): { products: ConvertedProduct[]
       excludedSubstrates: [...excludedSet],
       systems,
       tier: r.tier || null,
+      testResults,
+      ratingEvidence,
+      siteLimits,
       notes: [notes, inactive.length ? `Inactive: ${inactive.join('; ')}.` : ''].filter(Boolean).join(' ') || null,
       datasheetUrl: r.tds_url || null,
       isSample: false,
@@ -431,5 +539,168 @@ export function convertPackage(t: PackageTables): { products: ConvertedProduct[]
     if (product.active) report.active++;
     for (const reason of inactive) report.inactive[reason] = (report.inactive[reason] ?? 0) + 1;
   }
-  return { products, report };
+  const colors = (t.colors ?? []).map(toColor).filter((c): c is ConvertedColor => !!c);
+  const stations = convertStations(t.climateStations ?? [], t.climateMonthly ?? []);
+  const failureModes: ConvertedFailureMode[] = (t.failureModes ?? [])
+    .filter((f) => f.failure_id && f.name_en)
+    .map((f) => ({
+      id: f.failure_id,
+      nameEn: f.name_en,
+      nameFr: f.name_fr || null,
+      symptoms: f.symptoms || null,
+      causes: f.causes || null,
+      prevention: f.prevention || null,
+      repair: f.repair || null,
+    }));
+  report.colors = colors.length;
+  report.stations = stations.length;
+  report.failureModes = failureModes.length;
+  return { products, colors, stations, failureModes, report };
+}
+
+// ---------------------------------------------------------------------------
+// v2 helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Published test results → 1–5 ratings. A measured value is trusted, but kept
+ * within one level of the chemistry's typical value so a mis-parsed number
+ * can't swing a recommendation. Mandrel bend and accelerated-weathering hours
+ * are shown but not used: they're reported too inconsistently across sheets.
+ */
+const TEST_RATINGS: { test: string; key: RatingKey; label: string; level: (v: number) => number }[] = [
+  { test: 'elongation_pct', key: 'flexibility', label: 'elongation', level: (v) => (v >= 300 ? 5 : v >= 150 ? 4.5 : v >= 75 ? 4 : v >= 30 ? 3 : v >= 10 ? 2 : 1) },
+  { test: 'perm_rating', key: 'breathability', label: 'vapour permeability', level: (v) => (v >= 20 ? 5 : v >= 10 ? 4 : v >= 5 ? 3 : v >= 1 ? 2 : 1) },
+  { test: 'scrub_cycles', key: 'abrasion', label: 'scrub resistance', level: (v) => (v >= 2000 ? 5 : v >= 1000 ? 4.5 : v >= 600 ? 4 : v >= 300 ? 3 : 2) },
+  { test: 'abrasion_taber_mg', key: 'abrasion', label: 'Taber abrasion loss', level: (v) => (v <= 40 ? 5 : v <= 70 ? 4.5 : v <= 100 ? 4 : v <= 130 ? 3.5 : 3) },
+  { test: 'humidity_resistance', key: 'moisture', label: 'humidity resistance', level: (v) => (v >= 1000 ? 5 : v >= 500 ? 4.5 : v >= 250 ? 4 : 3) },
+  { test: 'salt_spray', key: 'moisture', label: 'salt spray', level: (v) => (v >= 1000 ? 5 : v >= 500 ? 4.5 : v >= 250 ? 4 : 3.5) },
+];
+
+export function measuredRatings(tests: TestResult[], baseline: Ratings): Partial<Record<RatingKey, { rating: number; evidence: string }>> {
+  const out: Partial<Record<RatingKey, { rating: number; evidence: string; raw: number }>> = {};
+  for (const t of tests) {
+    const rule = TEST_RATINGS.find((x) => x.test === t.test);
+    if (!rule) continue;
+    const raw = rule.level(t.value);
+    if (out[rule.key] && out[rule.key]!.raw >= raw) continue;
+    const bounded = Math.min(baseline[rule.key] + 1, Math.max(baseline[rule.key] - 1, raw));
+    const method = t.method ? `, ${t.method}` : '';
+    const limited = bounded !== raw ? ' (kept within 1 level of the typical value)' : '';
+    out[rule.key] = { rating: bounded, raw, evidence: `Measured: ${rule.label} ${t.value} ${t.unit}${method}${limited}` };
+  }
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, { rating: v!.rating, evidence: v!.evidence }]));
+}
+
+function toSiteLimits(s: Row): SiteLimits | null {
+  const limits: SiteLimits = {
+    maxRhPct: num(s.max_rh_pct),
+    dewPointMarginC: num(s.dew_point_margin_c),
+    substrateMoistureMaxPct: num(s.substrate_moisture_max_pct),
+    substratePhMax: num(s.substrate_ph_max),
+    masonryCureDaysMin: num(s.masonry_cure_days_min),
+    maxRecoatHours: num(s.max_recoat_hr),
+    freezeSensitive: yes(s.freeze_sensitive) && !yes(s.freeze_thaw_stable),
+  };
+  const any = Object.entries(limits).some(([k, v]) => (k === 'freezeSensitive' ? v : v !== null));
+  return any ? limits : null;
+}
+
+function toColor(c: Row): ConvertedColor | null {
+  const lrv = num(c.lrv);
+  if (!c.brand || !c.color_number || lrv === null) return null;
+  const risk = c.vinyl_distortion_risk_est === 'high' || c.vinyl_distortion_risk_est === 'moderate' ? c.vinyl_distortion_risk_est : 'low';
+  return {
+    brand: c.brand,
+    number: c.color_number,
+    name: c.color_name || c.color_number,
+    hex: /^[0-9a-f]{6}$/i.test(c.hex ?? '') ? `#${c.hex}` : null,
+    lrv: Math.round(lrv * 10) / 10,
+    lrvSource: c.lrv_source || null,
+    peakWallTempC: num(c.peak_wall_temp_c_at_32c_est),
+    vinylRisk: risk,
+    exterior: c.exterior_available !== '0',
+  };
+}
+
+function convertStations(stations: Row[], monthly: Row[]): { station: ClimateStation; months: ClimateMonth[] }[] {
+  const byStation = new Map<string, Row[]>();
+  for (const m of monthly) byStation.set(m.climate_id, [...(byStation.get(m.climate_id) ?? []), m]);
+  const out: { station: ClimateStation; months: ClimateMonth[] }[] = [];
+  for (const s of stations) {
+    const lat = num(s.lat);
+    const lon = num(s.lon);
+    if (!s.climate_id || !s.station_name || lat === null || lon === null) continue;
+    const months: ClimateMonth[] = (byStation.get(s.climate_id) ?? [])
+      .map((m) => ({
+        month: Number(m.month),
+        meanMaxC: num(m.mean_max_c),
+        meanMinC: num(m.mean_min_c),
+        rh0600Pct: num(m.rh_0600_pct),
+        rh1500Pct: num(m.rh_1500_pct),
+        dawnMarginC: num(m.dawn_condensation_margin_c),
+        freezeThawDays: num(m.freeze_thaw_days_est),
+        paintDaysLatex: num(m.paint_days_latex_est),
+        paintDaysLowTempLatex: num(m.paint_days_low_temp_latex_est),
+        rainDays: num(m.days_rain_ge_0_2mm),
+      }))
+      .filter((m) => m.month >= 1 && m.month <= 12)
+      .sort((a, b) => a.month - b.month);
+    const season = months.filter((m) => m.month >= 5 && m.month <= 10 && m.rh0600Pct !== null && m.rh1500Pct !== null);
+    const rh = season.length ? season.reduce((a, m) => a + (m.rh0600Pct! + m.rh1500Pct!) / 2, 0) / season.length : null;
+    out.push({
+      station: {
+        id: s.climate_id,
+        name: s.station_name,
+        province: s.province,
+        lat,
+        lon,
+        coldestMonthMeanMinC: num(s.coldest_month_mean_min_c),
+        warmestMonthMeanMaxC: num(s.warmest_month_mean_max_c),
+        tempSwingC: num(s.annual_temp_swing_c),
+        freezeThawDays: num(s.annual_freeze_thaw_days_est),
+        latexPaintDays: num(s.annual_paint_days_latex_est),
+        latexSeasonMonths: (s.exterior_latex_season_months || '').split('|').map(Number).filter((n) => n >= 1 && n <= 12),
+        paintingSeasonRhPct: rh === null ? null : Math.round(rh * 10) / 10,
+        lastSpringFrostDoy: num(s.last_spring_frost),
+        firstFallFrostDoy: num(s.first_fall_frost),
+      },
+      months,
+    });
+  }
+  borrowHumidity(out);
+  return out;
+}
+
+/** Max distance to borrow humidity / dew-point normals from another station. */
+const HUMIDITY_BORROW_KM = 150;
+
+/**
+ * Only some stations (mostly airports) measure humidity. For the others, take
+ * the humidity and morning-dew figures from the nearest station that has them.
+ */
+function borrowHumidity(all: { station: ClimateStation; months: ClimateMonth[] }[]) {
+  const donors = all.filter((s) => s.station.paintingSeasonRhPct !== null);
+  for (const s of all) {
+    if (s.station.paintingSeasonRhPct !== null) continue;
+    let best: (typeof donors)[number] | null = null;
+    let bestKm = Infinity;
+    for (const d of donors) {
+      const km = distanceKm(s.station.lat, s.station.lon, d.station.lat, d.station.lon);
+      if (km < bestKm) {
+        best = d;
+        bestKm = km;
+      }
+    }
+    if (!best || bestKm > HUMIDITY_BORROW_KM) continue;
+    s.station.paintingSeasonRhPct = best.station.paintingSeasonRhPct;
+    s.station.humidityFrom = `${best.station.name} (${Math.round(bestKm)} km)`;
+    for (const m of s.months) {
+      const dm = best.months.find((x) => x.month === m.month);
+      if (!dm) continue;
+      m.rh0600Pct ??= dm.rh0600Pct;
+      m.rh1500Pct ??= dm.rh1500Pct;
+      m.dawnMarginC ??= dm.dawnMarginC;
+    }
+  }
 }

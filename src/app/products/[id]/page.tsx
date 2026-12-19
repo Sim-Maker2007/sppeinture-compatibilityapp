@@ -19,6 +19,9 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
       datasheetText={product.datasheetText}
       systems={product.systems.map((s) => ({ ...s, primerName: s.primerId ? (names.get(s.primerId) ?? null) : null }))}
       tier={product.tier}
+      testResults={product.testResults}
+      ratingEvidence={product.ratingEvidence}
+      siteLimits={product.siteLimits}
     />
   );
 }

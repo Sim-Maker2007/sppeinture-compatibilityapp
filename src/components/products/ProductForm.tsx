@@ -12,7 +12,18 @@ import {
   SUBSTRATE_INFO,
 } from '@/lib/domain/catalog';
 import type { ProductInput } from '@/lib/domain/product-schema';
-import { CATEGORIES, CHEMISTRIES, FEATURES, RATING_KEYS, SHEENS, SUBSTRATES, type ManufacturerSystem, type RatingKey } from '@/lib/domain/types';
+import {
+  CATEGORIES,
+  CHEMISTRIES,
+  FEATURES,
+  RATING_KEYS,
+  SHEENS,
+  SUBSTRATES,
+  type ManufacturerSystem,
+  type RatingKey,
+  type SiteLimits,
+  type TestResult,
+} from '@/lib/domain/types';
 import { Alert, apiFetch, Badge, Chip, Field, Spinner } from '../ui';
 
 const RATING_LABEL: Record<RatingKey, string> = {
@@ -59,6 +70,9 @@ export function ProductForm({
   datasheetText,
   systems = [],
   tier = null,
+  testResults = [],
+  ratingEvidence = {},
+  siteLimits = null,
 }: {
   id?: string;
   initial: ProductInput;
@@ -68,6 +82,9 @@ export function ProductForm({
   /** Manufacturer systems with primer names resolved (read-only). */
   systems?: (ManufacturerSystem & { primerName: string | null })[];
   tier?: string | null;
+  testResults?: TestResult[];
+  ratingEvidence?: Partial<Record<RatingKey, string>>;
+  siteLimits?: SiteLimits | null;
 }) {
   const router = useRouter();
   const [p, setP] = useState<ProductInput>(initial);
@@ -278,6 +295,9 @@ export function ProductForm({
                       </option>
                     ))}
                   </select>
+                  {ratingEvidence[k] && p.ratings[k] === initial.ratings[k] && (
+                    <span className="mt-1 block text-[11px] leading-snug text-slate-400">{ratingEvidence[k]}</span>
+                  )}
                 </Field>
               ))}
             </div>
@@ -392,6 +412,39 @@ export function ProductForm({
                   )}
                 </>
               )}
+            </section>
+          )}
+
+          {testResults.length > 0 && (
+            <section className="card space-y-2 p-4 text-xs">
+              <h2 className="text-sm font-semibold text-slate-900">Published test results</h2>
+              <p className="text-slate-500">From the datasheet. Some of them set the ratings (see the notes under each rating).</p>
+              <table className="w-full">
+                <tbody>
+                  {testResults.map((t, i) => (
+                    <tr key={i} className="border-t border-slate-100">
+                      <td className="py-1 pr-2 text-slate-600">{t.test.replace(/_/g, ' ')}</td>
+                      <td className="py-1 pr-2 font-medium text-slate-800">
+                        {t.value} {t.unit}
+                      </td>
+                      <td className="py-1 text-slate-400">{t.method}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+
+          {siteLimits && (
+            <section className="card space-y-1 p-4 text-xs text-slate-600">
+              <h2 className="mb-1 text-sm font-semibold text-slate-900">Application limits (datasheet)</h2>
+              {siteLimits.maxRhPct !== null && <div>Max relative humidity: {siteLimits.maxRhPct} %</div>}
+              {siteLimits.dewPointMarginC !== null && <div>Surface at least {siteLimits.dewPointMarginC} °C above the dew point</div>}
+              {siteLimits.substrateMoistureMaxPct !== null && <div>Substrate moisture: max {siteLimits.substrateMoistureMaxPct} %</div>}
+              {siteLimits.substratePhMax !== null && <div>Substrate pH: max {siteLimits.substratePhMax}</div>}
+              {siteLimits.masonryCureDaysMin !== null && <div>New masonry: cure at least {siteLimits.masonryCureDaysMin} days</div>}
+              {siteLimits.maxRecoatHours !== null && <div>Maximum recoat window: {siteLimits.maxRecoatHours} h</div>}
+              {siteLimits.freezeSensitive && <div>Protect from freezing (in the can and before it dries)</div>}
             </section>
           )}
 

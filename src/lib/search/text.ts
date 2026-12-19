@@ -130,6 +130,15 @@ const BILINGUAL: [string, string][] = [
   ['elastomere', 'elastomeric'],
   ['rendement', 'coverage'],
   ['neuf', 'new'],
+  ['cloque', 'blister'],
+  ['cloque', 'blistering'],
+  ['ecaillage', 'peeling'],
+  ['pele', 'peeling'],
+  ['farinage', 'chalking'],
+  ['fissure', 'cracking'],
+  ['craquelure', 'cracking'],
+  ['jaunissement', 'yellowing'],
+  ['saignement', 'bleed'],
 ];
 const BI = new Map<string, string[]>();
 for (const [fr, en] of BILINGUAL) {

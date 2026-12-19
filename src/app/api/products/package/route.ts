@@ -22,6 +22,6 @@ export const POST = handler(async (req: Request) => {
     return jsonError(e instanceof Error ? e.message : 'Could not read the package.', 400);
   }
   if (converted.products.length === 0) return jsonError('The package contains no products.', 400);
-  const result = await applyPackage(converted.products);
+  const result = await applyPackage(converted);
   return NextResponse.json({ ...result, report: converted.report });
 });

@@ -19,6 +19,9 @@ type SampleInput = Omit<
   | 'excludedSubstrates'
   | 'systems'
   | 'tier'
+  | 'testResults'
+  | 'ratingEvidence'
+  | 'siteLimits'
   | 'datasheetUrl'
   | 'isSample'
   | 'active'
@@ -37,6 +40,9 @@ const S = (p: SampleInput): Product => ({
   excludedSubstrates: [],
   systems: [],
   tier: null,
+  testResults: [],
+  ratingEvidence: {},
+  siteLimits: null,
   datasheetUrl: null,
   notes: null,
   isSample: true,

@@ -94,6 +94,15 @@ const GATING_MARGIN = 10;
 const PERF_THRESHOLD = 50;
 const PERF_MARGIN = 25;
 const PEELING_CAP = 80;
+/** Seasonal temperature swing (°C, monthly means) for the "more movement" adjustments. */
+const SWING_HIGH = 38;
+const SWING_MID = 32;
+
+/** Dark / heat-absorbing colour: from the chosen colour's LRV when there is one, else the checkbox. */
+export function isDarkColor(c: JobCriteria): boolean {
+  return c.color ? c.color.vinylRisk !== 'low' : c.darkColor;
+}
+
 /** Assumed minimum application temperature when a datasheet value is missing. */
 const DEFAULT_MIN_APP_TEMP = 10;
 
@@ -117,6 +126,8 @@ export interface Factor {
   required?: number;
   actual?: number;
   note: string | null;
+  /** Where the finish's rating comes from (published test, tier estimate…). */
+  evidence?: string;
 }
 
 export interface Requirements {
@@ -178,9 +189,11 @@ export function computeRequirements(c: JobCriteria): Requirements {
 
   let flex = sub.movement;
   if (exterior) {
-    if (tempSwing >= 60) flex += 1;
-    else if (tempSwing >= 45) flex += 0.5;
-    if (c.darkColor) flex += 0.5;
+    // Swing = warmest month's average high − coldest month's average low
+    // (Montréal ≈ 40 °C, Toronto ≈ 36, Halifax ≈ 34, St. John's ≈ 29).
+    if (tempSwing >= SWING_HIGH) flex += 1;
+    else if (tempSwing >= SWING_MID) flex += 0.5;
+    if (isDarkColor(c)) flex += 0.5;
   } else {
     flex -= 0.5;
   }
@@ -408,6 +421,41 @@ function applicationFactor(c: JobCriteria, layers: Product[]): Factor | null {
   return { key: 'application', label: FACTOR_LABEL.application, score, weight: BASE_WEIGHT.application, gating: true, note };
 }
 
+/**
+ * Heat build-up on vinyl / PVC. Rigid PVC starts to distort around 65–71 °C;
+ * dark colours in full sun get there. A vinyl-safe product only helps if the
+ * colour is in the manufacturer's vinyl-safe palette.
+ */
+function heatFactor(c: JobCriteria, finish: Product): Factor {
+  const safe = finish.features.includes('vinyl_safe');
+  let score: number;
+  let note: string | null;
+  if (c.color) {
+    const k = c.color;
+    const temp = k.peakWallTempC !== null ? `, about ${Math.round(k.peakWallTempC)} °C on the surface in full sun on a 32 °C day` : '';
+    const what = `${k.number} ${k.name} (LRV ${k.lrv}${temp})`;
+    if (k.vinylRisk === 'low') {
+      score = 100;
+      note = null;
+    } else if (safe) {
+      score = k.vinylRisk === 'high' ? 80 : 95;
+      note = `${what}: only if this colour is in ${finish.brand}'s vinyl-safe palette.`;
+    } else {
+      score = k.vinylRisk === 'high' ? 30 : 60;
+      note = `${what}: ${k.vinylRisk} risk of warping vinyl without a vinyl-safe formula. Pick a lighter colour or a vinyl-safe product.`;
+    }
+  } else if (c.darkColor) {
+    score = safe ? 85 : 35;
+    note = safe
+      ? "Dark colour: use a colour from the manufacturer's vinyl-safe palette."
+      : 'Dark colour without a vinyl-safe formula: heat build-up can warp the siding.';
+  } else {
+    score = safe ? 100 : 85;
+    note = safe ? null : 'Not flagged vinyl-safe: stay as light as or lighter than the original colour.';
+  }
+  return { key: 'heat', label: FACTOR_LABEL.heat, score, weight: BASE_WEIGHT.heat, gating: true, note };
+}
+
 export function evaluateSystem(
   c: JobCriteria,
   finish: Product,
@@ -532,19 +580,12 @@ export function evaluateSystem(
 
   // 10. Heat build-up on vinyl / PVC
   if (exterior && (c.substrate === 'vinyl_siding' || c.substrate === 'pvc_trim')) {
-    const safe = finish.features.includes('vinyl_safe');
-    factors.push({
-      key: 'heat',
-      label: FACTOR_LABEL.heat,
-      score: safe ? 100 : c.darkColor ? 35 : 85,
-      weight: BASE_WEIGHT.heat,
-      gating: true,
-      note: safe
-        ? null
-        : c.darkColor
-          ? 'Dark colour without a vinyl-safe formula: heat build-up can warp the siding.'
-          : 'Not flagged vinyl-safe: stay as light as or lighter than the original colour.',
-    });
+    factors.push(heatFactor(c, finish));
+  }
+
+  for (const f of factors) {
+    const ev = (finish.ratingEvidence as Record<string, string | undefined>)[f.key];
+    if (f.actual !== undefined && ev) f.evidence = ev;
   }
 
   // Weighted average + weakest-link caps

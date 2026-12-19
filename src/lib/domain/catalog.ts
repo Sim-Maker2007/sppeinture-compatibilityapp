@@ -413,23 +413,29 @@ export function existingLabel(e: ExistingCoating): string {
 export interface ClimatePreset {
   id: string;
   label: string;
+  /** Environment Canada station the figures come from (null = not a station). */
+  stationId: string | null;
   minTempC: number;
   maxTempC: number;
   freezeThaw: boolean;
   humidity: Humidity;
 }
 
-/** Typical yearly air-temperature extremes. Surface temperatures in sun run higher. */
+/**
+ * Quick picks, from Environment Canada 1981–2010 normals: min = coldest month's
+ * average low, max = warmest month's average high (not record extremes).
+ * Any of the 354 stations can also be picked on the Advisor.
+ */
 export const CLIMATE_PRESETS: ClimatePreset[] = [
-  { id: 'qc_south', label: 'Montréal / southern Québec', minTempC: -30, maxTempC: 35, freezeThaw: true, humidity: 'moderate' },
-  { id: 'qc_central', label: 'Québec City / Mauricie / Saguenay', minTempC: -35, maxTempC: 32, freezeThaw: true, humidity: 'moderate' },
-  { id: 'qc_north', label: 'Abitibi / northern Québec', minTempC: -42, maxTempC: 32, freezeThaw: true, humidity: 'moderate' },
-  { id: 'qc_coastal', label: 'Gaspésie / Côte-Nord (coastal)', minTempC: -30, maxTempC: 28, freezeThaw: true, humidity: 'high' },
-  { id: 'on_south', label: 'Southern Ontario', minTempC: -25, maxTempC: 35, freezeThaw: true, humidity: 'moderate' },
-  { id: 'maritimes', label: 'Maritimes (coastal)', minTempC: -25, maxTempC: 30, freezeThaw: true, humidity: 'high' },
-  { id: 'prairies', label: 'Prairies', minTempC: -40, maxTempC: 35, freezeThaw: true, humidity: 'low' },
-  { id: 'bc_coast', label: 'Coastal British Columbia', minTempC: -8, maxTempC: 30, freezeThaw: false, humidity: 'high' },
-  { id: 'interior', label: 'Heated interior (15–28 °C)', minTempC: 15, maxTempC: 28, freezeThaw: false, humidity: 'moderate' },
+  { id: 'qc_south', label: 'Montréal / southern Québec', stationId: '7025250', minTempC: -14, maxTempC: 26, freezeThaw: true, humidity: 'moderate' },
+  { id: 'qc_central', label: 'Québec City', stationId: '7016294', minTempC: -18, maxTempC: 25, freezeThaw: true, humidity: 'moderate' },
+  { id: 'qc_north', label: 'Saguenay–Lac-Saint-Jean', stationId: '7060400', minTempC: -21, maxTempC: 24, freezeThaw: true, humidity: 'moderate' },
+  { id: 'qc_coastal', label: 'Gaspésie / Côte-Nord (coastal)', stationId: '7052605', minTempC: -17, maxTempC: 23, freezeThaw: true, humidity: 'high' },
+  { id: 'qc_outaouais', label: 'Gatineau / Ottawa', stationId: '6106000', minTempC: -15, maxTempC: 27, freezeThaw: true, humidity: 'moderate' },
+  { id: 'on_south', label: 'Toronto / southern Ontario', stationId: '6158733', minTempC: -9, maxTempC: 27, freezeThaw: true, humidity: 'moderate' },
+  { id: 'maritimes', label: 'Halifax / Maritimes', stationId: '8202250', minTempC: -10, maxTempC: 24, freezeThaw: true, humidity: 'high' },
+  { id: 'prairies', label: 'Winnipeg / Prairies', stationId: '5023222', minTempC: -21, maxTempC: 26, freezeThaw: true, humidity: 'moderate' },
+  { id: 'interior', label: 'Heated interior (15–28 °C)', stationId: null, minTempC: 15, maxTempC: 28, freezeThaw: false, humidity: 'moderate' },
 ];
 
 export function climatePreset(id: string | null | undefined): ClimatePreset | undefined {

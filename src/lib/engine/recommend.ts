@@ -1,7 +1,7 @@
 import { SHEEN_LABEL, SUBSTRATE_INFO } from '../domain/catalog';
 import type { JobCriteria, Product } from '../domain/types';
 import { variantKey } from '../domain/variants';
-import { prepSteps, type PrepStep } from './prep';
+import { prepSteps, type PrepStep, type SiteClimate } from './prep';
 import {
   computeRequirements,
   DEFAULT_RULES,
@@ -139,7 +139,7 @@ export function recommend(
   c: JobCriteria,
   products: Product[],
   rules: RuleSet = DEFAULT_RULES,
-  opts: { limit?: number } = {},
+  opts: { limit?: number; site?: SiteClimate } = {},
 ): Recommendation {
   const limit = opts.limit ?? 15;
   const req = computeRequirements(c);
@@ -257,7 +257,7 @@ export function recommend(
     budgetPick,
     valuePick,
     excluded,
-    prep: prepSteps(c, best),
+    prep: prepSteps(c, best, opts.site),
     warnings,
     candidatesEvaluated: evaluated,
   };

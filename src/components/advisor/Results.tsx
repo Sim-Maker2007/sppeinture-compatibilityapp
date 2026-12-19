@@ -57,7 +57,7 @@ function FactorRows({ factors, detailed }: { factors: Factor[]; detailed: boolea
             <Bar value={f.score} />
             <span className="w-9 shrink-0 text-right font-semibold text-slate-700">{f.score}</span>
           </div>
-          {detailed && (f.required !== undefined || f.note) && (
+          {detailed && (f.required !== undefined || f.note || f.evidence) && (
             <div className="ml-30 mt-0.5 text-[11px] leading-snug text-slate-500">
               {f.required !== undefined && (
                 <span className="mr-1.5 text-slate-400">
@@ -65,6 +65,7 @@ function FactorRows({ factors, detailed }: { factors: Factor[]; detailed: boolea
                 </span>
               )}
               {f.note}
+              {f.evidence && <span className="block text-slate-400">{f.evidence}</span>}
             </div>
           )}
         </div>

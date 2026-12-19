@@ -3,13 +3,15 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { DEFAULT_EXISTING_RULES, DEFAULT_SUBSTRATE_RULES } from '../domain/rules-seed';
 import { EMPTY_PRODUCT_INPUT, productInputSchema, productToInput, type ProductInput } from '../domain/product-schema';
 import type { PlannedRow } from '../import/products-csv';
-import type { Chemistry, ExistingRuleTarget, Product, Substrate } from '../domain/types';
+import type { Chemistry, ExistingRuleTarget, JobCriteria, Product, Substrate } from '../domain/types';
 import { CHEMISTRIES, EXISTING_RULE_TARGETS, SUBSTRATES } from '../domain/types';
 import type { RuleSet } from '../engine/score';
-import { chunkText, expandTerms, tokenize } from '../search/text';
-import type { ConvertedProduct } from '../import/package';
+import { chunkText, expandTerms, normalize, tokenize } from '../search/text';
+import { distanceKm, stationLabel, type ClimateMonth, type ClimateStation } from '../domain/climate';
+import type { SiteClimate } from '../engine/prep';
+import type { ConvertedPackage } from '../import/package';
 import { getDb } from './client';
-import { compatRules, datasheetChunks, products, type ProductRow } from './schema';
+import { climateStations, colors, compatRules, datasheetChunks, failureModes, products, type ProductRow } from './schema';
 import { applyPackageWith, insertSampleProducts } from './seed';
 
 export interface ProductDetail extends Product {
@@ -43,6 +45,9 @@ function rowToProduct(r: ProductRow): Product {
     excludedSubstrates: r.excludedSubstrates ?? [],
     systems: r.systems ?? [],
     tier: r.tier,
+    testResults: r.testResults ?? [],
+    ratingEvidence: r.ratingEvidence ?? {},
+    siteLimits: r.siteLimits ?? null,
     notes: r.notes,
     datasheetUrl: r.datasheetUrl,
     isSample: r.isSample,
@@ -74,6 +79,9 @@ const lightColumns = {
   excludedSubstrates: products.excludedSubstrates,
   systems: products.systems,
   tier: products.tier,
+  testResults: products.testResults,
+  ratingEvidence: products.ratingEvidence,
+  siteLimits: products.siteLimits,
   notes: products.notes,
   datasheetUrl: products.datasheetUrl,
   datasheetFile: products.datasheetFile,
@@ -381,6 +389,98 @@ export async function listDatasheetQueue(): Promise<{ id: string; name: string; 
 // ---------------------------------------------------------------------------
 
 /** Insert or refresh products from a converted data package (see applyPackageWith). */
-export async function applyPackage(items: ConvertedProduct[]): Promise<{ created: number; updated: number; passages: number }> {
-  return applyPackageWith(await getDb(), items);
+export async function applyPackage(pkg: Pick<ConvertedPackage, 'products' | 'colors' | 'stations' | 'failureModes'>) {
+  return applyPackageWith(await getDb(), pkg);
+}
+
+// ---------------------------------------------------------------------------
+// Colours, climate stations, failure guide (reference data from packages)
+// ---------------------------------------------------------------------------
+
+export async function searchColors(query: string, brand?: string | null, limit = 20) {
+  const db = await getDb();
+  const terms = normalize(query).split(/[^a-z0-9]+/).filter(Boolean).slice(0, 6);
+  if (terms.length === 0) return [];
+  const conds = terms.map((t) => sql`${colors.search} LIKE ${'%' + t + '%'}`);
+  if (brand) conds.push(sql`${colors.brand} = ${brand}`);
+  const rows = await db
+    .select({
+      brand: colors.brand,
+      number: colors.number,
+      name: colors.name,
+      hex: colors.hex,
+      lrv: colors.lrv,
+      lrvSource: colors.lrvSource,
+      peakWallTempC: colors.peakWallTempC,
+      vinylRisk: colors.vinylRisk,
+    })
+    .from(colors)
+    .where(and(...conds))
+    .orderBy(asc(colors.brand), asc(colors.number))
+    .limit(200);
+  // Exact colour numbers first ("OC-17" before "OC-117"), then names starting with the query.
+  const compact = (v: string) => normalize(v).replace(/[^a-z0-9]/g, '');
+  const cq = compact(query);
+  const nq = normalize(query).trim();
+  const rank = (r: (typeof rows)[number]) => {
+    const num = compact(r.number);
+    if (num === cq || num.replace(/^(sw|bm)/, '') === cq) return 0;
+    if (num.startsWith(cq)) return 1;
+    if (normalize(r.name).startsWith(nq)) return 2;
+    return 3;
+  };
+  return rows.sort((a, b) => rank(a) - rank(b)).slice(0, limit);
+}
+
+export async function countReferenceData() {
+  const db = await getDb();
+  const [c] = await db.select({ n: sql<number>`count(*)` }).from(colors);
+  const [s] = await db.select({ n: sql<number>`count(*)` }).from(climateStations);
+  return { colors: Number(c?.n ?? 0), stations: Number(s?.n ?? 0) };
+}
+
+export interface StationHit extends ClimateStation {
+  distanceKm?: number;
+}
+
+/** Stations by name, or nearest to a point. */
+export async function findStations(opts: { q?: string; lat?: number; lon?: number; limit?: number }): Promise<StationHit[]> {
+  const db = await getDb();
+  const rows = await db.select({ summary: climateStations.summary }).from(climateStations);
+  const all = rows.map((r) => r.summary);
+  const limit = opts.limit ?? 12;
+  if (opts.lat !== undefined && opts.lon !== undefined) {
+    return all
+      .map((s) => ({ ...s, distanceKm: Math.round(distanceKm(opts.lat!, opts.lon!, s.lat, s.lon)) }))
+      .sort((a, b) => a.distanceKm - b.distanceKm)
+      .slice(0, limit);
+  }
+  const terms = normalize(opts.q ?? '').split(/[^a-z0-9]+/).filter(Boolean);
+  if (terms.length === 0) return [];
+  return all
+    .filter((s) => {
+      const hay = normalize(`${s.name} ${s.province}`);
+      return terms.every((t) => hay.includes(t));
+    })
+    .sort((a, b) => (a.province === 'QC' ? 0 : 1) - (b.province === 'QC' ? 0 : 1) || a.name.localeCompare(b.name))
+    .slice(0, limit);
+}
+
+export async function getStation(id: string): Promise<{ station: ClimateStation; months: ClimateMonth[] } | null> {
+  const db = await getDb();
+  const rows = await db.select().from(climateStations).where(eq(climateStations.id, id));
+  return rows[0] ? { station: rows[0].summary, months: rows[0].months } : null;
+}
+
+export async function listFailureModes() {
+  const db = await getDb();
+  return db.select().from(failureModes);
+}
+
+/** The station's normals for the job's month, when the job has both. */
+export async function siteClimateFor(c: JobCriteria): Promise<SiteClimate | undefined> {
+  if (!c.climate.stationId || !c.applicationMonth) return undefined;
+  const st = await getStation(c.climate.stationId);
+  const month = st?.months.find((m) => m.month === c.applicationMonth);
+  return st && month ? { stationLabel: stationLabel(st.station), month } : undefined;
 }
