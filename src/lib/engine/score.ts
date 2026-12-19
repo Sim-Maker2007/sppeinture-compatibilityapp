@@ -18,6 +18,7 @@ import type {
   Substrate,
 } from '../domain/types';
 import { RATING_KEYS } from '../domain/types';
+import { productPurpose, purposeFits } from '../domain/purpose';
 
 /**
  * HOLD SCORE
@@ -269,6 +270,9 @@ function datasheetFit(c: JobCriteria, layer: Product, score: number): number {
   return layer.approvedSubstrates.includes(c.substrate) ? Math.min(98, score + 3) : score;
 }
 
+/** Points off when a first coat named for metal / masonry / wood goes on another kind of surface. */
+const PURPOSE_PENALTY = 20;
+
 /** Hard ceiling when a datasheet says "do not use on" the job's substrate. */
 const EXCLUDED_CAP = 15;
 
@@ -490,6 +494,13 @@ export function evaluateSystem(
       adhesion.score = Math.min(88, adhesion.score + 15);
       addNote(adhesion, primer ? `${finish.brand} specifies this primer for this substrate.` : `${finish.brand}: self-priming on this substrate.`);
     }
+  }
+
+  // A specialist first coat ("metal primer", "masonry primer") on another kind of surface.
+  const purpose = productPurpose(first);
+  if (purpose && !purposeFits(purpose, c.substrate) && c.existingCoating === 'none') {
+    adhesion.score = Math.max(0, adhesion.score - PURPOSE_PENALTY);
+    addNote(adhesion, `${first.name} is made for ${purpose} (by its name or datasheet), not for ${SUBSTRATE_INFO[c.substrate].label.toLowerCase()}.`);
   }
 
   // Datasheet exclusions ("not for floors or decks") apply to every coat of the system.

@@ -158,7 +158,24 @@ seed/             bundled manufacturer catalogue (paint_compat_db.zip), loaded o
 src/app/          pages and API routes
 ```
 
+## Test jobs (golden jobs)
+
+`src/lib/golden/jobs.ts` holds 29 real situations (cedar, vinyl in a dark colour, galvanized railings, decks,
+fresh concrete, melamine cabinets, November in Québec City…) with the answer an experienced painter would
+accept, written as checks rather than exact products ("first coat blocks tannins", "never alkyd on zinc").
+
+- `npm test` runs them against the bundled catalogue. A rule or data change that breaks one fails the build.
+  Jobs flagged `knownIssue` are expected to fail until fixed; if one starts passing, the test asks you to
+  remove the flag.
+- The **Test jobs** page runs them live against your current catalogue and rules (so the effect of editing a
+  rule or importing products is visible at once) and exports a review sheet (CSV).
+- Expected answers marked `proposed` are drafts waiting for the team's review; mark them `confirmed` once
+  checked, and add the situations you see most often or that went wrong on past jobs.
+
 ## Ideas for next steps
+
+- **Surface type input** (walls / ceiling / trim & doors / cabinets / floor): equally scored products are
+  currently ordered by name, so a floor or ceiling paint can come up for walls (known issue in test job G26).
 
 - **Canadian VOC check**: the package has the federal limits (SOR/2009-264); Sherwin-Williams sheets are US
   versions. Needs a reviewed mapping from products to regulation categories before it can warn reliably.

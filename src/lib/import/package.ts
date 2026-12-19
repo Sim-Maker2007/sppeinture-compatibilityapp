@@ -234,6 +234,11 @@ const INACTIVE_ROLES: Record<string, string> = {
   waterproofer: 'Waterproofer / water repellent',
 };
 
+const PRIMER_NAME = /\b(primers?|primaire|appr[eê]t|sealer|scellant|undercoater|sous-couche|surfacer|block filler|bouche-pores)\b/i;
+const CLEAR_NAME = /\bclear\b|polycrylic|varnish|vernis|spar urethane|lacquer|laque|stays clear|incolore|minwax/i;
+const ROOF_NAME = /\broof|toiture|\btoit\b|uniflex/i;
+const CLEAR_FINISH = 'Clear finish (natural-wood finishing is not modelled yet)';
+
 /** Tier → rating offsets from the chemistry baseline (estimates, editable per product). */
 const TIER_OFFSETS: Record<string, Partial<Ratings>> = {
   premium: { uv: 0.5, abrasion: 0.5 },
@@ -262,7 +267,7 @@ function mapSubstrateIds(ids: Iterable<string>, unmapped: Record<string, number>
 /** Keep the useful start of a "limitations" section; drop safety boilerplate and table debris. */
 export function cleanLimitations(text: string): string {
   const cut = text.search(/CRYSTALLINE SILICA|Before using,? carefully read|\bCAUTIONS?\b|\bWARNING\b|AVERTISSEMENT|Non-?photochemically reactive|\blead\b.*\bdust\b/i);
-  const kept = (cut >= 0 ? text.slice(0, cut) : text).replace(/\s+/g, ' ').trim();
+  const kept = (cut >= 0 ? text.slice(0, cut) : text).replace(/\s+/g, ' ').replace(/^[•·\s]+/, '').trim();
   const bullets = (kept.match(/•/g) ?? []).length;
   const digits = (kept.match(/\d/g) ?? []).length;
   if (kept.length < 12 || bullets > 2 || digits > kept.length * 0.15) return '';
@@ -334,12 +339,20 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
 
     // Category
     const paintAndPrimer = /paint\s*(&|and|\+)\s*primer|peinture\s*(et|&)\s*appr[eê]t/i.test(name);
+    // The name is a better guide than the extracted role for primers, clear finishes and roof products.
+    const namedPrimer = PRIMER_NAME.test(name) && !paintAndPrimer;
+    const namedPrimerFinish = /primer\s*(\/|&|and|\+|-)\s*finish|appr[eê]t\s*(et|&|\/)\s*fini/i.test(name);
     let category: Category = 'finish';
-    if (yes(r.dtm) || r.role === 'primer_finish') category = 'primer_finish';
-    else if ((r.role === 'primer' || r.role === 'block_filler') && !paintAndPrimer) category = 'primer';
+    if (namedPrimerFinish || r.role === 'primer_finish') category = 'primer_finish';
+    else if ((r.role === 'primer' || r.role === 'block_filler' || namedPrimer) && !paintAndPrimer) category = 'primer';
+    else if (yes(r.dtm)) category = 'primer_finish';
     if (/discontinu/i.test(r.product_name)) inactive.push('Discontinued');
     if (/remover|stripper|brightener|cleaner|\bwash\b|d[ée]capant|nettoyant/i.test(name) && r.role !== 'cleaner_prep') {
       inactive.push(INACTIVE_ROLES.cleaner_prep);
+    } else if (ROOF_NAME.test(name) && r.role !== 'roof_coating') {
+      inactive.push(INACTIVE_ROLES.roof_coating);
+    } else if ((r.role === 'clear_finish' || CLEAR_NAME.test(name)) && r.role !== 'stain' && !/primer|appr[eê]t|undercoater/i.test(name)) {
+      inactive.push(CLEAR_FINISH);
     } else if (INACTIVE_ROLES[r.role]) inactive.push(INACTIVE_ROLES[r.role]);
     else if (!FINISH_ROLES.has(r.role) && !['primer', 'primer_finish', 'block_filler'].includes(r.role)) {
       inactive.push(`Unknown product role "${r.role || '?'}"`);
@@ -388,7 +401,10 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
 
     // Extended datasheet fields (v2 packages)
     const spec = specsById.get(id);
-    if (spec?.immersion_rated === '1' && spec.not_for_immersion !== '1') features.add('immersion_rated');
+    const saysNoImmersion = /not (?:be )?(?:recommended|suitable|intended|for)[^.]{0,80}immersion|immersion[^.]{0,20}not recommended/i.test(
+      `${r.limitations} ${r.usage_text} ${t.fulltext.get(id) ?? ''}`,
+    );
+    if (spec?.immersion_rated === '1' && spec.not_for_immersion !== '1' && !saysNoImmersion) features.add('immersion_rated');
     if (spec?.cold_weather_product === '1' && (num(r.min_app_temp_c) ?? 99) <= 5) features.add('low_temp');
     const siteLimits = spec ? toSiteLimits(spec) : null;
     const maxAppTempC = num(spec?.max_app_temp_c);

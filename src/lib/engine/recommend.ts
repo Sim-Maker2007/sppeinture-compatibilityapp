@@ -132,7 +132,10 @@ function compareSystems(a: SystemEvaluation, b: SystemEvaluation): number {
     !s.primer || s.primer.brand.trim().toLowerCase() === s.finish.brand.trim().toLowerCase() ? 0 : 1;
   if (sameBrand(a) !== sameBrand(b)) return sameBrand(a) - sameBrand(b);
   const price = (s: SystemEvaluation) => (s.finish.pricePerGallon ?? Infinity) + (s.primer?.pricePerGallon ?? 0);
-  return price(a) - price(b);
+  const byPrice = price(a) - price(b);
+  if (byPrice !== 0 && Number.isFinite(byPrice)) return byPrice;
+  // Last resort: alphabetical, so equal systems rank the same whatever order the catalogue loads in.
+  return `${a.finish.brand} ${a.finish.name}`.localeCompare(`${b.finish.brand} ${b.finish.name}`) || a.id.localeCompare(b.id);
 }
 
 export function recommend(
@@ -161,7 +164,11 @@ export function recommend(
       excluded.push({ productId: p.id, productName: `${p.brand} ${p.name}`, reason: why });
       continue;
     }
-    if (p.category === 'primer' || p.category === 'primer_finish') primers.push(p);
+    // Primer + finish products (DTM, industrial enamels) serve as the primer under
+    // another finish only on metal, or on surfaces their datasheet lists.
+    if (p.category === 'primer' || (p.category === 'primer_finish' && (sub.group === 'Metal' || p.approvedSubstrates.includes(c.substrate)))) {
+      primers.push(p);
+    }
     if (p.category === 'finish' || p.category === 'primer_finish') {
       if (c.sheen && p.sheens.length > 0 && !p.sheens.includes(c.sheen)) {
         excluded.push({ productId: p.id, productName: `${p.brand} ${p.name}`, reason: `Not available in ${SHEEN_LABEL[c.sheen].toLowerCase()}` });

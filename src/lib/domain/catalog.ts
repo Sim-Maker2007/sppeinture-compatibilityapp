@@ -110,7 +110,8 @@ export const CHEMISTRY_INFO: Record<
     label: 'Penetrating oil stain',
     short: 'Oil stain',
     description: 'Soaks into bare wood without forming a film, so it can\'t peel. Needs periodic re-coating.',
-    baseline: { flexibility: 5, uv: 2, moisture: 3, abrasion: 3, mildew: 2, breathability: 5 },
+    // UV 3: pigmented penetrating stains fade and need recoating, but they don't fail by peeling.
+    baseline: { flexibility: 5, uv: 3, moisture: 3, abrasion: 3, mildew: 2, breathability: 5 },
   },
 };
 

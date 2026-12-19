@@ -3,6 +3,7 @@ import { DEFAULT_CRITERIA, mergeCriteria } from '../domain/criteria';
 import { SAMPLE_PRODUCTS } from '../domain/sample-products';
 import type { JobCriteria, Product } from '../domain/types';
 import { explainDelta, recommend } from './recommend';
+import { productPurpose } from '../domain/purpose';
 import { siteSteps } from './prep';
 import { computeRequirements, evaluateSystem } from './score';
 
@@ -318,5 +319,32 @@ describe('month-specific site advice', () => {
     expect(steps.join(' ')).toMatch(/Only about 4 days .* about 14 with a low-temperature product/);
     expect(steps.join(' ')).toMatch(/humidity averages 88 %/);
     expect(steps.join(' ')).toMatch(/below freezing/);
+  });
+});
+
+describe('product purpose from its name', () => {
+  it('a metal primer is marked down as the first coat on wood', () => {
+    const c = job({ substrate: 'wood_weathered' });
+    const woodPrimer = { ...byId('sample-oil-wood-primer'), id: 'w', name: 'Exterior Oil-Based Wood Primer' };
+    const metalPrimer = { ...byId('sample-oil-wood-primer'), id: 'm', name: 'Universal Metal Primer', approvedSubstrates: [] };
+    const finish = byId('sample-ext-standard-acrylic');
+    const a = evaluateSystem(c, finish, woodPrimer);
+    const b = evaluateSystem(c, finish, metalPrimer);
+    expect(a.factors[0].score - b.factors[0].score).toBeGreaterThanOrEqual(20);
+    expect(b.factors[0].note).toMatch(/made for metal/);
+  });
+});
+
+describe('productPurpose', () => {
+  it('reads purpose from the name, else from a single-kind surface list', () => {
+    const p = (name: string, approvedSubstrates: Product['approvedSubstrates'] = []) => productPurpose({ name, productLine: null, approvedSubstrates });
+    expect(p('Universal Metal Primer')).toBe('metal');
+    expect(p('LOXON Concrete & Masonry Primer/Sealer')).toBe('masonry');
+    expect(p('Exterior Oil-Based Wood Primer')).toBe('wood');
+    expect(p('Prime All Multi-Surface Latex Primer')).toBeNull();
+    expect(p('High Performance Shop Primer', ['steel', 'galvanized', 'aluminum'])).toBe('metal');
+    expect(p('Shop Primer', ['steel'])).toBe('metal');
+    expect(p('Some Primer', ['wood_softwood'])).toBeNull();
+    expect(p('Fresh Start Primer', ['drywall', 'wood_softwood', 'steel'])).toBeNull();
   });
 });

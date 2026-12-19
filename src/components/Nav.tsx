@@ -7,6 +7,7 @@ const LINKS = [
   { href: '/', label: 'Advisor' },
   { href: '/products', label: 'Products & datasheets' },
   { href: '/rules', label: 'Compatibility rules' },
+  { href: '/test-jobs', label: 'Test jobs' },
   { href: '/ask', label: 'Ask' },
 ];
 
