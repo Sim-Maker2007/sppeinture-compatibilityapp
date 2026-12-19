@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { sanitizeProductDraft } from '../domain/product-schema';
-import { bm25, chunkText, tokenize } from './text';
+import { variantKey } from '../domain/variants';
+import { bm25, chunkText, expandTerms, tokenize } from './text';
 
 describe('tokenize', () => {
   it('strips accents, stopwords and simple plurals (EN/FR)', () => {
@@ -55,5 +56,21 @@ describe('sanitizeProductDraft', () => {
     expect(input.ratings).toEqual({ uv: 4.5 });
     expect(input.minAppTempC).toBe(3);
     expect(rejected).toContain('chemistry');
+  });
+});
+
+describe('variantKey', () => {
+  it('groups datasheets of the same product across sheens and codes', () => {
+    const k = (name: string, productLine: string | null = null) => variantKey({ brand: 'BM', name, productLine });
+    expect(k('Aura Waterborne Interior Paint & Primer Satin Finish F526')).toBe(k('Aura Waterborne Interior Paint & Primer Matte Finish F522'));
+    expect(k('X', 'ProMar 200 Zero VOC Interior Latex')).not.toBe(k('X', 'ProMar 400 Zero VOC Interior Latex'));
+    expect(k('High Performance DTM Acrylic Enamel Semi-Gloss HP3310')).toBe(k('High Performance DTM Acrylic Enamel Gloss HP3110'));
+  });
+});
+
+describe('expandTerms', () => {
+  it('adds the other language for paint vocabulary', () => {
+    expect(expandTerms(tokenize('apprêt acier galvanisé'))).toEqual(expect.arrayContaining(['primer', 'steel', 'galvanized']));
+    expect(expandTerms(tokenize('primer for decks'))).toEqual(expect.arrayContaining(['appret', 'terrasse']));
   });
 });

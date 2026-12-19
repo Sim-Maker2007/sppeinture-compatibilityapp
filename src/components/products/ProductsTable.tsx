@@ -12,6 +12,9 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState<'all' | 'primer' | 'finish'>('all');
   const [loc, setLoc] = useState<'all' | 'interior' | 'exterior'>('all');
+  const [brand, setBrand] = useState('all');
+  const [status, setStatus] = useState<'all' | 'active' | 'inactive'>('all');
+  const brands = useMemo(() => [...new Set(products.map((p) => p.brand))].sort(), [products]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,10 +27,13 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
       if (cat === 'primer' && p.category === 'finish') return false;
       if (cat === 'finish' && p.category === 'primer') return false;
       if (loc !== 'all' && !p[loc]) return false;
+      if (brand !== 'all' && p.brand !== brand) return false;
+      if (status === 'active' && !p.active) return false;
+      if (status === 'inactive' && p.active) return false;
       if (!needle) return true;
       return `${p.brand} ${p.name} ${p.productLine ?? ''} ${p.code ?? ''} ${CHEMISTRY_INFO[p.chemistry].label}`.toLowerCase().includes(needle);
     });
-  }, [products, q, cat, loc]);
+  }, [products, q, cat, loc, brand, status]);
 
   async function samplesAction(method: 'DELETE' | 'POST') {
     if (method === 'DELETE' && !confirm(`Remove the ${samples} demo products?`)) return;
@@ -104,8 +110,9 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
       )}
       {inactive > 0 && (
         <Alert>
-          {inactive} product{inactive === 1 ? ' is' : 's are'} inactive (not used by the advisor), often because the chemistry or
-          interior/exterior use was missing at import. Open them to complete and activate.
+          {inactive} product{inactive === 1 ? ' is' : 's are'} inactive (not used by the advisor): additives, cleaners, discontinued
+          products, or products whose chemistry or interior/exterior use is missing. The reason is in each product&apos;s notes; complete
+          and activate the ones you want recommended.
         </Alert>
       )}
 
@@ -116,6 +123,20 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
           <option value="primer">Primers</option>
           <option value="finish">Finishes</option>
         </select>
+        <select className="input w-auto" value={brand} onChange={(e) => setBrand(e.target.value)}>
+          <option value="all">All brands</option>
+          {brands.map((b) => (
+            <option key={b} value={b}>
+              {b}
+            </option>
+          ))}
+        </select>
+        <select className="input w-auto" value={status} onChange={(e) => setStatus(e.target.value as typeof status)}>
+          <option value="all">Active & inactive</option>
+          <option value="active">Active only</option>
+          <option value="inactive">Inactive only</option>
+        </select>
+        <span className="self-center text-xs text-slate-400">{rows.length} shown</span>
         <select className="input w-auto" value={loc} onChange={(e) => setLoc(e.target.value as typeof loc)}>
           <option value="all">Interior & exterior</option>
           <option value="exterior">Exterior</option>
@@ -146,6 +167,7 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
                     {p.isSample && <Badge tone="amber">DEMO</Badge>}
                     {!p.active && <Badge>inactive</Badge>}
                     {p.code && <span className="text-xs text-slate-400">#{p.code}</span>}
+                    {p.tier && <span className="text-xs text-slate-400">· {p.tier.replace(/_/g, ' ')}</span>}
                   </div>
                 </td>
                 <td className="px-2 py-2.5 text-slate-600">

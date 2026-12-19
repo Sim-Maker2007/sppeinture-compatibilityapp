@@ -9,7 +9,20 @@ import type { Product } from './types';
 
 type SampleInput = Omit<
   Product,
-  'productLine' | 'code' | 'coverageSqftPerGal' | 'volumeSolidsPct' | 'vocGL' | 'maxAppTempC' | 'approvedSubstrates' | 'datasheetUrl' | 'isSample' | 'active' | 'notes'
+  | 'productLine'
+  | 'code'
+  | 'coverageSqftPerGal'
+  | 'volumeSolidsPct'
+  | 'vocGL'
+  | 'maxAppTempC'
+  | 'approvedSubstrates'
+  | 'excludedSubstrates'
+  | 'systems'
+  | 'tier'
+  | 'datasheetUrl'
+  | 'isSample'
+  | 'active'
+  | 'notes'
 > &
   Partial<Pick<Product, 'coverageSqftPerGal' | 'volumeSolidsPct' | 'maxAppTempC' | 'notes' | 'approvedSubstrates'>>;
 
@@ -21,6 +34,9 @@ const S = (p: SampleInput): Product => ({
   vocGL: null,
   maxAppTempC: 35,
   approvedSubstrates: [],
+  excludedSubstrates: [],
+  systems: [],
+  tier: null,
   datasheetUrl: null,
   notes: null,
   isSample: true,
@@ -300,6 +316,7 @@ export const SAMPLE_PRODUCTS: Product[] = [
     recoatHours: 24,
     features: ['tannin_blocking', 'stain_blocking', 'chalk_binding'],
     ratings: {},
+    approvedSubstrates: ['wood_softwood', 'wood_cedar', 'wood_weathered', 'engineered_wood'],
   }),
   S({
     id: 'sample-acrylic-tannin-primer',

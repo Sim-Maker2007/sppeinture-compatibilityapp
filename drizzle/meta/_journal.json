@@ -15,6 +15,20 @@
       "when": 1797646151476,
       "tag": "0001_meta",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797649170469,
+      "tag": "0002_package_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797649171040,
+      "tag": "0003_datasheet_fts",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { Category, Chemistry, Feature, Ratings, Sheen, Substrate } from '../domain/types';
+import type { Category, Chemistry, Feature, ManufacturerSystem, Ratings, Sheen, Substrate } from '../domain/types';
 
 export const products = sqliteTable('products', {
   id: text('id').primaryKey(),
@@ -22,6 +23,9 @@ export const products = sqliteTable('products', {
   features: text('features', { mode: 'json' }).$type<Feature[]>().notNull().$defaultFn(() => []),
   ratings: text('ratings', { mode: 'json' }).$type<Partial<Ratings>>().notNull().$defaultFn(() => ({})),
   approvedSubstrates: text('approved_substrates', { mode: 'json' }).$type<Substrate[]>().notNull().$defaultFn(() => []),
+  excludedSubstrates: text('excluded_substrates', { mode: 'json' }).$type<Substrate[]>().notNull().default(sql`'[]'`),
+  systems: text('manufacturer_systems', { mode: 'json' }).$type<ManufacturerSystem[]>().notNull().default(sql`'[]'`),
+  tier: text('tier'),
   notes: text('notes'),
   datasheetUrl: text('datasheet_url'),
   datasheetFile: text('datasheet_file'),

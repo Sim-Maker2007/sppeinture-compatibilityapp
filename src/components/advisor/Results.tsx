@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import type { JobCriteria, Product } from '@/lib/domain/types';
+import { SHEEN_LABEL } from '@/lib/domain/catalog';
+import type { JobCriteria, Product, Sheen } from '@/lib/domain/types';
 import type { Delta, Recommendation } from '@/lib/engine/recommend';
 import type { Factor, SystemEvaluation } from '@/lib/engine/score';
 import { Alert, apiFetch, Badge, Bar, Markdown, ScorePill, ScoreRing, Spinner } from '../ui';
@@ -24,7 +25,7 @@ function money(v: number | null) {
   return v === null ? 'price ?' : `$${Number.isInteger(v) ? v : v.toFixed(2)}/gal`;
 }
 
-function ProductLine({ role, p, coats }: { role: string; p: Product; coats?: string }) {
+function ProductLine({ role, p, coats, otherSheens }: { role: string; p: Product; coats?: string; otherSheens?: Sheen[] }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
       <span className="w-12 shrink-0 text-[11px] font-semibold uppercase tracking-wide text-slate-400">{role}</span>
@@ -34,7 +35,13 @@ function ProductLine({ role, p, coats }: { role: string; p: Product; coats?: str
       <span className="text-xs text-slate-500">
         {money(p.pricePerGallon)}
         {coats ? ` · ${coats}` : ''}
+        {otherSheens?.length ? ` · also ${otherSheens.map((s) => SHEEN_LABEL[s].toLowerCase()).join(', ')}` : ''}
       </span>
+      {p.datasheetUrl && (
+        <a href={p.datasheetUrl} target="_blank" rel="noreferrer" className="text-xs text-brand-600 hover:underline">
+          TDS ↗
+        </a>
+      )}
       {p.isSample && <Badge tone="amber">DEMO</Badge>}
     </div>
   );
@@ -87,11 +94,21 @@ function SystemCard({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="label mb-0">{title}</div>
           {s.primer && <ProductLine role="Primer" p={s.primer} coats="1 coat" />}
-          <ProductLine role="Finish" p={s.finish} coats={s.finish.chemistry === 'oil_stain' ? 'wet-on-wet' : '2 coats'} />
+          <ProductLine
+            role="Finish"
+            p={s.finish}
+            coats={s.finish.chemistry === 'oil_stain' ? 'wet-on-wet' : '2 coats'}
+            otherSheens={s.otherSheens}
+          />
           {subtitle && <p className="text-xs text-slate-500">{subtitle}</p>}
         </div>
       </div>
       {delta && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">{delta.sentence}</p>}
+      {s.manufacturerAdvice && (
+        <p className="mt-2 text-xs text-slate-600">
+          <span className="font-semibold text-slate-700">{s.finish.brand} datasheet, priming this substrate:</span> {s.manufacturerAdvice}
+        </p>
+      )}
       {s.limitReason && (
         <p className="mt-2 text-xs text-amber-800">
           <span className="font-semibold">Limited by {FACTOR_SHORT[s.limitedBy ?? ''] ?? s.limitedBy}:</span> {s.limitReason}

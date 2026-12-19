@@ -12,7 +12,7 @@ import {
   SUBSTRATE_INFO,
 } from '@/lib/domain/catalog';
 import type { ProductInput } from '@/lib/domain/product-schema';
-import { CATEGORIES, CHEMISTRIES, FEATURES, RATING_KEYS, SHEENS, SUBSTRATES, type RatingKey } from '@/lib/domain/types';
+import { CATEGORIES, CHEMISTRIES, FEATURES, RATING_KEYS, SHEENS, SUBSTRATES, type ManufacturerSystem, type RatingKey } from '@/lib/domain/types';
 import { Alert, apiFetch, Badge, Chip, Field, Spinner } from '../ui';
 
 const RATING_LABEL: Record<RatingKey, string> = {
@@ -57,12 +57,17 @@ export function ProductForm({
   isSample = false,
   datasheetFile,
   datasheetText,
+  systems = [],
+  tier = null,
 }: {
   id?: string;
   initial: ProductInput;
   isSample?: boolean;
   datasheetFile?: string | null;
   datasheetText?: string | null;
+  /** Manufacturer systems with primer names resolved (read-only). */
+  systems?: (ManufacturerSystem & { primerName: string | null })[];
+  tier?: string | null;
 }) {
   const router = useRouter();
   const [p, setP] = useState<ProductInput>(initial);
@@ -147,7 +152,8 @@ export function ProductForm({
             ← Products
           </Link>
           <h1 className="text-xl font-bold text-slate-900">
-            {id ? `${initial.brand} ${initial.name}` : 'New product'} {isSample && <Badge tone="amber">DEMO</Badge>}
+            {id ? `${initial.brand} ${initial.name}` : 'New product'} {isSample && <Badge tone="amber">DEMO</Badge>}{' '}
+            {tier && <Badge>{tier.replace(/_/g, ' ')}</Badge>}
           </h1>
         </div>
         <div className="ml-auto flex gap-2">
@@ -291,7 +297,7 @@ export function ProductForm({
             <div className="pt-2">
               <h2 className="text-sm font-semibold text-slate-900">Substrates listed on the datasheet</h2>
               <p className="mb-2 text-xs text-slate-500">
-                Leave empty if the datasheet doesn&apos;t list them. When filled, unlisted substrates are scored a bit lower.
+                Surfaces the datasheet recommends (small bonus). Surfaces not listed are neutral.
               </p>
               {SUBSTRATE_GROUPS.map((g) => (
                 <div key={g} className="mb-2 flex flex-wrap items-center gap-1.5">
@@ -303,6 +309,17 @@ export function ProductForm({
                   ))}
                 </div>
               ))}
+            </div>
+            <div className="pt-2">
+              <h2 className="text-sm font-semibold text-slate-900">Do not use on</h2>
+              <p className="mb-2 text-xs text-slate-500">Surfaces the datasheet excludes (&quot;not for floors or decks&quot;). The advisor won&apos;t recommend it there.</p>
+              <div className="flex flex-wrap gap-1.5">
+                {SUBSTRATES.map((s) => (
+                  <Chip key={s} on={p.excludedSubstrates.includes(s)} onClick={() => upd({ excludedSubstrates: toggle(p.excludedSubstrates, s) })}>
+                    {SUBSTRATE_INFO[s].label.replace(/^Wood – /, '')}
+                  </Chip>
+                ))}
+              </div>
             </div>
           </section>
 
@@ -375,6 +392,29 @@ export function ProductForm({
                   )}
                 </>
               )}
+            </section>
+          )}
+
+          {systems.length > 0 && (
+            <section className="card space-y-2 p-4 text-xs">
+              <h2 className="text-sm font-semibold text-slate-900">Manufacturer systems (from the datasheet)</h2>
+              <p className="text-slate-500">The advisor favours these primers for this finish.</p>
+              <ul className="space-y-1.5">
+                {systems.map((s, i) => (
+                  <li key={i}>
+                    <span className="font-medium text-slate-700">{s.substrate === 'any' ? 'All surfaces' : SUBSTRATE_INFO[s.substrate].label}:</span>{' '}
+                    {s.selfPriming ? (
+                      <span className="text-slate-600">self-priming</span>
+                    ) : s.primerId ? (
+                      <Link className="text-brand-600 hover:underline" href={`/products/${s.primerId}`}>
+                        {s.primerName ?? s.primerText}
+                      </Link>
+                    ) : (
+                      <span className="text-slate-600">{s.primerText}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </section>
           )}
 

@@ -148,6 +148,8 @@ describe('columnFor', () => {
     ['UV Resistance Rating', 'rating_uv'],
     ['Scrub resistance', 'rating_abrasion'],
     ['Recommended Surfaces', 'approved_substrates'],
+    ['Not recommended surfaces', 'excluded_substrates'],
+    ['Ne pas utiliser sur', 'excluded_substrates'],
     ['Product #', 'code'],
     ['Product Name', 'name'],
     ['TDS Link', 'datasheet_url'],

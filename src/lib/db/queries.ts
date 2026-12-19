@@ -6,10 +6,11 @@ import type { PlannedRow } from '../import/products-csv';
 import type { Chemistry, ExistingRuleTarget, Product, Substrate } from '../domain/types';
 import { CHEMISTRIES, EXISTING_RULE_TARGETS, SUBSTRATES } from '../domain/types';
 import type { RuleSet } from '../engine/score';
-import { chunkText } from '../search/text';
+import { chunkText, expandTerms, tokenize } from '../search/text';
+import type { ConvertedProduct } from '../import/package';
 import { getDb } from './client';
 import { compatRules, datasheetChunks, products, type ProductRow } from './schema';
-import { insertSampleProducts } from './seed';
+import { applyPackageWith, insertSampleProducts } from './seed';
 
 export interface ProductDetail extends Product {
   datasheetFile: string | null;
@@ -39,6 +40,9 @@ function rowToProduct(r: ProductRow): Product {
     features: r.features ?? [],
     ratings: r.ratings ?? {},
     approvedSubstrates: r.approvedSubstrates ?? [],
+    excludedSubstrates: r.excludedSubstrates ?? [],
+    systems: r.systems ?? [],
+    tier: r.tier,
     notes: r.notes,
     datasheetUrl: r.datasheetUrl,
     isSample: r.isSample,
@@ -67,6 +71,9 @@ const lightColumns = {
   features: products.features,
   ratings: products.ratings,
   approvedSubstrates: products.approvedSubstrates,
+  excludedSubstrates: products.excludedSubstrates,
+  systems: products.systems,
+  tier: products.tier,
   notes: products.notes,
   datasheetUrl: products.datasheetUrl,
   datasheetFile: products.datasheetFile,
@@ -259,20 +266,33 @@ export interface Passage {
   text: string;
 }
 
-export async function listPassages(productIds?: string[]): Promise<Passage[]> {
+/**
+ * Full-text search over datasheet passages (SQLite FTS5, BM25 ranking).
+ * Accents are ignored and English plurals stemmed.
+ */
+export async function searchPassages(query: string, opts: { limit?: number; productIds?: string[] } = {}): Promise<Passage[]> {
+  const terms = expandTerms([...new Set(tokenize(query))]).slice(0, 40);
+  if (terms.length === 0 || opts.productIds?.length === 0) return [];
+  const match = terms.map((t) => `"${t}"`).join(' OR ');
+  const limit = opts.limit ?? 8;
+  const only = opts.productIds ? sql`AND c.product_id IN (${sql.join(opts.productIds.map((id) => sql`${id}`), sql`, `)})` : sql``;
   const db = await getDb();
-  const q = db
-    .select({
-      id: datasheetChunks.id,
-      productId: datasheetChunks.productId,
-      text: datasheetChunks.text,
-      brand: products.brand,
-      name: products.name,
-    })
-    .from(datasheetChunks)
-    .innerJoin(products, eq(products.id, datasheetChunks.productId));
-  const rows = productIds ? await q.where(inArray(datasheetChunks.productId, productIds)) : await q;
-  return rows.map((r) => ({ id: r.id, productId: r.productId, productName: `${r.brand} ${r.name}`, text: r.text }));
+  const rows = await db.all<{ id: number; productId: string; text: string; brand: string; name: string }>(sql`
+    SELECT c.id AS id, c.product_id AS productId, c.text AS text, p.brand AS brand, p.name AS name
+    FROM datasheet_fts f
+    JOIN datasheet_chunks c ON c.id = f.rowid
+    JOIN products p ON p.id = c.product_id
+    WHERE datasheet_fts MATCH ${match} ${only}
+    ORDER BY bm25(datasheet_fts)
+    LIMIT ${limit * 4}`);
+  // At most two passages per product, so one long datasheet doesn't crowd out the rest.
+  const perProduct = new Map<string, number>();
+  const kept = rows.filter((r) => {
+    const n = perProduct.get(r.productId) ?? 0;
+    perProduct.set(r.productId, n + 1);
+    return n < 2;
+  });
+  return kept.slice(0, limit).map((r) => ({ id: r.id, productId: r.productId, productName: `${r.brand} ${r.name}`, text: r.text }));
 }
 
 export async function countPassages(): Promise<number> {
@@ -354,4 +374,13 @@ export async function listDatasheetQueue(): Promise<{ id: string; name: string; 
   return rows
     .filter((r) => r.url && !r.text)
     .map((r) => ({ id: r.id, name: `${r.brand} ${r.name}`, url: r.url as string }));
+}
+
+// ---------------------------------------------------------------------------
+// Data packages (datasheet extractions)
+// ---------------------------------------------------------------------------
+
+/** Insert or refresh products from a converted data package (see applyPackageWith). */
+export async function applyPackage(items: ConvertedProduct[]): Promise<{ created: number; updated: number; passages: number }> {
+  return applyPackageWith(await getDb(), items);
 }

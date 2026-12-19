@@ -4,7 +4,7 @@ import { createClient, type Client } from '@libsql/client';
 import { drizzle, type LibSQLDatabase } from 'drizzle-orm/libsql';
 import { migrate } from 'drizzle-orm/libsql/migrator';
 import * as schema from './schema';
-import { seedDefaultRules, seedSampleProductsOnce } from './seed';
+import { seedDefaultRules, seedPackageOnce, seedSampleProductsOnce } from './seed';
 
 export type DB = LibSQLDatabase<typeof schema>;
 
@@ -31,6 +31,7 @@ function create(): DbState {
   const ready = (async () => {
     await migrate(db, { migrationsFolder: path.join(process.cwd(), 'drizzle') });
     await seedDefaultRules(db);
+    if (process.env.SEED_DATA_PACKAGE !== 'false') await seedPackageOnce(db);
     if (process.env.SEED_SAMPLE_PRODUCTS !== 'false') await seedSampleProductsOnce(db);
   })();
   return { db, client, ready };

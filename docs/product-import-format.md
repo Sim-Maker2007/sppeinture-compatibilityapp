@@ -42,6 +42,7 @@ see the format filled in.
 | `recoat_hours` | Hours before recoat at ~23 °C / 50 % RH. | `4` |
 | `features` | `self_priming` \| `stain_blocking` \| `tannin_blocking` \| `rust_inhibitive` \| `alkali_resistant` \| `bonding` \| `chalk_binding` \| `mildew_resistant` \| `low_temp` \| `vinyl_safe` \| `breathable` \| `high_build` \| `immersion_rated` | `mildew_resistant \| low_temp` |
 | `approved_substrates` | Surfaces the datasheet lists as suitable: `wood_softwood` \| `wood_cedar` \| `wood_weathered` \| `wood_pressure_treated` \| `wood_deck` \| `engineered_wood` \| `fiber_cement` \| `vinyl_siding` \| `pvc_trim` \| `aluminum` \| `galvanized` \| `steel` \| `concrete_new` \| `concrete_cured` \| `concrete_floor` \| `brick` \| `stucco` \| `drywall` \| `plaster` \| `laminate` | `wood_softwood \| fiber_cement` |
+| `excluded_substrates` | Surfaces the datasheet says **not** to use it on (same ids). The advisor won't recommend it there. | `wood_deck \| concrete_floor` |
 | `rating_flexibility` | 1–5, see below. | |
 | `rating_uv` | 1–5 | `5` |
 | `rating_moisture` | 1–5 | |
@@ -72,7 +73,7 @@ Paste this into the session that is collecting the datasheets:
 > compatibility app.
 >
 > - First row (column names, in this order):
->   `brand,name,product_line,code,category,chemistry,interior,exterior,sheens,price_per_gallon,coverage_sqft_per_gal,volume_solids_pct,voc_g_l,min_app_temp_c,max_app_temp_c,recoat_hours,features,approved_substrates,rating_flexibility,rating_uv,rating_moisture,rating_abrasion,rating_mildew,rating_breathability,notes,datasheet_url,active`
+>   `brand,name,product_line,code,category,chemistry,interior,exterior,sheens,price_per_gallon,coverage_sqft_per_gal,volume_solids_pct,voc_g_l,min_app_temp_c,max_app_temp_c,recoat_hours,features,approved_substrates,excluded_substrates,rating_flexibility,rating_uv,rating_moisture,rating_abrasion,rating_mildew,rating_breathability,notes,datasheet_url,active`
 > - One row per product (list sheens in the `sheens` cell, not one row per sheen). UTF-8, comma
 >   separated, quote cells that contain commas.
 > - Use exactly these brand spellings on every row: `Benjamin Moore`, `Sherwin-Williams`, `Peintures MF`.
@@ -83,11 +84,12 @@ Paste this into the session that is collecting the datasheets:
 >   silicone | acrylic_stain | oil_stain (closest match; 1-part "pre-catalyzed" epoxies → epoxy_2k
 >   with "1-part" in notes).
 > - `interior` / `exterior` / `active`: yes or no.
-> - Multi-value cells (`sheens`, `features`, `approved_substrates`) separated with `|`, using only these ids:
+> - Multi-value cells (`sheens`, `features`, `approved_substrates`, `excluded_substrates`) separated with `|`, using only these ids:
 >   - sheens: flat | matte | eggshell | satin | semi_gloss | gloss
 >   - features: self_priming | stain_blocking | tannin_blocking | rust_inhibitive | alkali_resistant |
 >     bonding | chalk_binding | mildew_resistant | low_temp | vinyl_safe | breathable | high_build | immersion_rated
->   - approved_substrates (only surfaces the datasheet lists): wood_softwood | wood_cedar | wood_weathered |
+>   - approved_substrates (only surfaces the datasheet lists) and excluded_substrates (surfaces it says not to
+>     use it on): wood_softwood | wood_cedar | wood_weathered |
 >     wood_pressure_treated | wood_deck | engineered_wood | fiber_cement | vinyl_siding | pvc_trim | aluminum |
 >     galvanized | steel | concrete_new | concrete_cured | concrete_floor | brick | stucco | drywall | plaster | laminate
 > - Numbers only, metric: temperatures in °C, coverage in ft² per US gallon, VOC in g/L, recoat in hours.

@@ -5,7 +5,8 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   serverExternalPackages: ['@libsql/client', 'libsql'],
   // Migrations are read from disk at runtime: ship them with the standalone build.
-  outputFileTracingIncludes: { '/**': ['./drizzle/**/*'] },
+  // So is the bundled manufacturer catalogue loaded on first start.
+  outputFileTracingIncludes: { '/**': ['./drizzle/**/*', './seed/**/*'] },
   experimental: {
     // The auth proxy buffers request bodies; allow datasheet PDF uploads.
     proxyClientMaxBodySize: '30mb',

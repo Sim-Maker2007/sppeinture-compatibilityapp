@@ -6,6 +6,7 @@ import { useMemo, useState } from 'react';
 import { COLUMNS } from '@/lib/import/products-csv';
 import { Alert, apiFetch, Badge, Spinner } from '../ui';
 import { DatasheetFetcher } from './DatasheetFetcher';
+import { PackageImport } from './PackageImport';
 
 interface PreviewRow {
   line: number;
@@ -283,6 +284,11 @@ export function ImportWizard({ aiEnabled }: { aiEnabled: boolean }) {
           )}
         </Alert>
       )}
+
+      <section className="card space-y-2 p-4">
+        <h2 className="text-sm font-semibold text-slate-900">Or: import a datasheet data package (.zip)</h2>
+        <PackageImport />
+      </section>
 
       <section id="datasheets" className="card space-y-2 p-4">
         <h2 className="text-sm font-semibold text-slate-900">3. Download the datasheets</h2>

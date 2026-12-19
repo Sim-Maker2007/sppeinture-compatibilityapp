@@ -123,7 +123,7 @@ const SHEEN_RULES: Rule<Sheen>[] = [
   [/semi.?(gloss|lustre|lustr|brillant)|semi.?glace/, 'semi_gloss'],
   [/high.?gloss|\bgloss|lustre|lustr|brillant|glace/, 'gloss'],
   [/satin/, 'satin'],
-  [/egg.?shell|coquille|pearl|perle|low.?sheen|low.?lustre/, 'eggshell'],
+  [/egg?.?shel+|coquille|pearl|perle|low.?sheen|low.?lustre/, 'eggshell'],
   [/matte|velvet|velours|veloute|ultra.?flat/, 'matte'],
   [/flat|\bmat\b|plat/, 'flat'],
 ];

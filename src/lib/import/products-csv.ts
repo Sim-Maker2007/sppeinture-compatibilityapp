@@ -47,6 +47,7 @@ export type ColumnKey =
   | 'recoat_hours'
   | 'features'
   | 'approved_substrates'
+  | 'excluded_substrates'
   | `rating_${RatingKey}`
   | 'notes'
   | 'description'
@@ -85,6 +86,7 @@ export const COLUMNS: ColumnSpec[] = [
   { key: 'recoat_hours', exported: true, aliases: ['recoat_hours', 'recoat', 'recoat_time', 'recouvrement', 'delai_de_recouvrement', 'delai_recouvrement', 'temps_de_recouvrement'], description: 'Hours before recoat at ~23 °C / 50 % RH.', example: '4' },
   { key: 'features', exported: true, aliases: ['features', 'caracteristiques', 'properties', 'proprietes', 'benefits', 'avantages'], description: ids(FEATURES), example: 'mildew_resistant | low_temp' },
   { key: 'approved_substrates', exported: true, aliases: ['approved_substrates', 'substrates', 'surfaces', 'recommended_surfaces', 'recommended_for', 'recommended_uses', 'subjectiles', 'supports', 'surfaces_recommandees', 'recommande_pour'], description: ids(SUBSTRATES), example: 'wood_softwood | fiber_cement | vinyl_siding' },
+  { key: 'excluded_substrates', exported: true, aliases: ['excluded_substrates', 'not_for', 'do_not_use_on', 'excluded', 'ne_pas_utiliser_sur', 'non_recommande'], description: 'Surfaces the datasheet says NOT to use it on (same ids).', example: 'wood_deck | concrete_floor' },
   ...RATING_KEYS.map(
     (k): ColumnSpec => ({
       key: `rating_${k}`,
@@ -123,6 +125,7 @@ const HEADER_PATTERNS: [RegExp, ColumnKey][] = [
   [/recoat|recouvr/, 'recoat_hours'],
   [/price|prix|cost|cout/, 'price_per_gallon'],
   [/sheen|lustre|gloss|brillance|(^|_)finis?(_|$)/, 'sheens'],
+  [/exclu|not_for|not_recommended|do_not|ne_pas|non_recommand|a_eviter|avoid/, 'excluded_substrates'],
   [/substrat|surface|subjectile|support|recommended_for|recommande/, 'approved_substrates'],
   [/feature|caracteristique|propriet|avantage|benefit/, 'features'],
   [/chemi|resin|binder|liant|generic|technolog/, 'chemistry'],
@@ -285,6 +288,7 @@ function convertRow(line: number, cells: string[], columns: ParsedFile['columns'
     ['sheens', mapSheens, 'sheens'],
     ['features', mapFeatures, 'features'],
     ['approved_substrates', mapSubstrates, 'approvedSubstrates'],
+    ['excluded_substrates', mapSubstrates, 'excludedSubstrates'],
   ] as const;
   for (const [col, mapper, field] of lists) {
     const cell = get(col);
@@ -462,6 +466,7 @@ function productCells(p: Product): Record<string, unknown> {
     recoat_hours: p.recoatHours,
     features: p.features.join(' | '),
     approved_substrates: p.approvedSubstrates.join(' | '),
+    excluded_substrates: p.excludedSubstrates.join(' | '),
     notes: p.notes,
     datasheet_url: p.datasheetUrl,
     active: yn(p.active),

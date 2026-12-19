@@ -33,6 +33,7 @@ export const productInputSchema = z.object({
   features: z.array(z.enum(FEATURES)),
   ratings: z.object(Object.fromEntries(RATING_KEYS.map((k) => [k, rating.optional()])) as Record<(typeof RATING_KEYS)[number], z.ZodOptional<typeof rating>>),
   approvedSubstrates: z.array(z.enum(SUBSTRATES)),
+  excludedSubstrates: z.array(z.enum(SUBSTRATES)),
   notes: optText(5000),
   datasheetUrl: optText(2000),
   active: z.boolean(),
@@ -60,6 +61,7 @@ export const EMPTY_PRODUCT_INPUT: ProductInput = {
   features: [],
   ratings: {},
   approvedSubstrates: [],
+  excludedSubstrates: [],
   notes: null,
   datasheetUrl: null,
   active: true,
@@ -86,6 +88,7 @@ export function productToInput(p: Product): ProductInput {
     features: p.features,
     ratings: p.ratings,
     approvedSubstrates: p.approvedSubstrates,
+    excludedSubstrates: p.excludedSubstrates,
     notes: p.notes,
     datasheetUrl: p.datasheetUrl,
     active: p.active,
@@ -108,7 +111,7 @@ export function sanitizeProductDraft(raw: unknown): { input: ProductInput; rejec
     if (!(key in r) || r[key] === undefined) continue;
     let value = r[key];
     // Arrays: keep the valid members only.
-    if (key === 'sheens' || key === 'features' || key === 'approvedSubstrates') {
+    if (key === 'sheens' || key === 'features' || key === 'approvedSubstrates' || key === 'excludedSubstrates') {
       const allowed = new Set<string>(key === 'sheens' ? SHEENS : key === 'features' ? FEATURES : SUBSTRATES);
       if (Array.isArray(value)) {
         const ok = value.filter((v) => typeof v === 'string' && allowed.has(v));
@@ -166,6 +169,7 @@ export function fillEmptyFields(
     'recoatHours',
     'features',
     'approvedSubstrates',
+    'excludedSubstrates',
     'notes',
   ];
   for (const key of fillable) {

@@ -240,21 +240,20 @@ export async function askQuestion(
     lang: Lang | 'auto';
   },
 ): Promise<{ answer: string; sources: AskSource[] }> {
-  const docs = bm25(opts.passages.map((p) => ({ ...p, text: `${p.productName}\n${p.text}` })), question, 6);
   const ruleHits = bm25(opts.rules, question, 4);
   const sources: AskSource[] = [
-    ...docs.map((d, i) => ({ n: i + 1, kind: 'datasheet' as const, title: d.doc.productName, productId: d.doc.productId, text: d.doc.text })),
-    ...ruleHits.map((r, i) => ({ n: docs.length + i + 1, kind: 'rule' as const, title: r.doc.title, text: r.doc.text })),
+    ...opts.passages.map((d, i) => ({ n: i + 1, kind: 'datasheet' as const, title: d.productName, productId: d.productId, text: d.text })),
+    ...ruleHits.map((r, i) => ({ n: opts.passages.length + i + 1, kind: 'rule' as const, title: r.doc.title, text: r.doc.text })),
   ];
 
   const system = `You answer questions from a painting company's estimators and painters about which products to use, using the company's own product catalogue, datasheet excerpts and compatibility rules.
-- Base the answer on the catalogue and the numbered sources; cite them as [1], [2].
+- Base the answer on the catalogue excerpt (products relevant to the question) and the numbered sources; cite them as [1], [2].
 - When the sources don't settle it, say so, then give general industry guidance clearly marked as general guidance.
 - Products marked DEMO are fictional samples: mention that if you recommend one.
 - Be concise and practical, markdown.
 - ${opts.lang === 'auto' ? 'Answer in the language of the question.' : `Answer in ${LANGUAGE[opts.lang]}.`}`;
 
-  const catalogue = opts.products.slice(0, 400).map(catalogueLine).join('\n');
+  const catalogue = opts.products.map(catalogueLine).join('\n');
   const numbered = sources.map((s) => `[${s.n}] (${s.kind}) ${s.title}\n${s.text}`).join('\n\n');
   const answer = await chat(
     [

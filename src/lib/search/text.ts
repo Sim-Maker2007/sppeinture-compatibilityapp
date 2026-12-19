@@ -9,7 +9,7 @@ const STOPWORDS = new Set(
     'a an and are as at be by for from has have in is it its of on or that the this to was were will with ' +
     'can should what which when how does do not no use used using over under into than then there these those ' +
     'le la les un une des du de d l et ou en au aux est sont pour par sur dans avec sans que qui quoi ce cette ces ' +
-    'il elle ils on ne pas plus peut doit faut se sa son ses leur leurs comme'
+    'il elle ils on ne pas plus peut doit faut se sa son ses leur leurs comme quel quelle quels quelles est-ce mon ma mes notre nos'
   ).split(' '),
 );
 
@@ -82,4 +82,64 @@ export function bm25<T extends SearchDoc>(docs: T[], query: string, k = 8): { do
     .filter((s) => s.score > 0)
     .sort((a, b2) => b2.score - a.score)
     .slice(0, k);
+}
+
+/**
+ * French ↔ English paint vocabulary, so a question in one language also finds
+ * datasheets written in the other (MF sheets are often French, SW/BM English).
+ * Keys and values are normalised tokens (no accents, singular).
+ */
+const BILINGUAL: [string, string][] = [
+  ['appret', 'primer'],
+  ['scellant', 'sealer'],
+  ['peinture', 'paint'],
+  ['teinture', 'stain'],
+  ['vernis', 'varnish'],
+  ['acier', 'steel'],
+  ['galvanise', 'galvanized'],
+  ['aluminium', 'aluminum'],
+  ['metal', 'metal'],
+  ['rouille', 'rust'],
+  ['beton', 'concrete'],
+  ['maconnerie', 'masonry'],
+  ['brique', 'brick'],
+  ['stuc', 'stucco'],
+  ['crepi', 'stucco'],
+  ['bois', 'wood'],
+  ['cedre', 'cedar'],
+  ['terrasse', 'deck'],
+  ['plancher', 'floor'],
+  ['gypse', 'drywall'],
+  ['platre', 'plaster'],
+  ['vinyle', 'vinyl'],
+  ['fibrociment', 'fiber'],
+  ['moisissure', 'mildew'],
+  ['adherence', 'adhesion'],
+  ['recouvrement', 'recoat'],
+  ['sechage', 'dry'],
+  ['couche', 'coat'],
+  ['minimale', 'minimum'],
+  ['maximale', 'maximum'],
+  ['exterieur', 'exterior'],
+  ['interieur', 'interior'],
+  ['lustre', 'gloss'],
+  ['satine', 'satin'],
+  ['alkyde', 'alkyd'],
+  ['epoxy', 'epoxy'],
+  ['urethane', 'urethane'],
+  ['elastomere', 'elastomeric'],
+  ['rendement', 'coverage'],
+  ['neuf', 'new'],
+];
+const BI = new Map<string, string[]>();
+for (const [fr, en] of BILINGUAL) {
+  BI.set(fr, [...(BI.get(fr) ?? []), en]);
+  BI.set(en, [...(BI.get(en) ?? []), fr]);
+}
+
+/** Query terms plus their translation in the other language. */
+export function expandTerms(tokens: string[]): string[] {
+  const out = new Set(tokens);
+  for (const t of tokens) for (const x of BI.get(t) ?? []) out.add(x);
+  return [...out];
 }

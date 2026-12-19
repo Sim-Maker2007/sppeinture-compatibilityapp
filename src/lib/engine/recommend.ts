@@ -1,11 +1,13 @@
 import { SHEEN_LABEL, SUBSTRATE_INFO } from '../domain/catalog';
 import type { JobCriteria, Product } from '../domain/types';
+import { variantKey } from '../domain/variants';
 import { prepSteps, type PrepStep } from './prep';
 import {
   computeRequirements,
   DEFAULT_RULES,
   evaluateSystem,
   FACTOR_REASON,
+  firstCoatScore,
   type FactorKey,
   type Requirements,
   systemCost,
@@ -55,6 +57,7 @@ export interface Recommendation {
 }
 
 const VALUE_TOLERANCE = 5;
+const PRIMER_SHORTLIST = 15;
 
 function joinReasons(drivers: DeltaDriver[]): string {
   const r = drivers.slice(0, 2).map((d) => d.reason);
@@ -168,26 +171,59 @@ export function recommend(
     }
   }
 
+  // Shortlist primers by how well they hold as the first coat on this job, so a
+  // large catalogue stays fast. Each finish also tries the primers its own
+  // datasheet specifies, even when they are not on the shortlist.
+  const byId = new Map(primers.map((p) => [p.id, p]));
+  const shortlist = primers
+    .map((p) => ({ p, a: firstCoatScore(c, p, rules) }))
+    .sort((x, y) => y.a - x.a || (x.p.pricePerGallon ?? Infinity) - (y.p.pricePerGallon ?? Infinity))
+    .slice(0, PRIMER_SHORTLIST)
+    .map(({ p }) => p);
+
   let evaluated = 0;
-  const systems: SystemEvaluation[] = [];
+  const allSystems: SystemEvaluation[] = [];
   for (const finish of finishes) {
+    const specified = finish.systems.map((s) => (s.primerId ? byId.get(s.primerId) : undefined)).filter((p): p is Product => !!p);
+    const candidates = new Set<Product | null>([null, ...shortlist, ...specified]);
     let bestForFinish: SystemEvaluation | null = null;
-    for (const primer of [null, ...primers.filter((p) => p.id !== finish.id)]) {
+    for (const primer of candidates) {
+      if (primer?.id === finish.id) continue;
       const s = evaluateSystem(c, finish, primer, rules, req);
       evaluated++;
       if (!bestForFinish || compareSystems(s, bestForFinish) < 0) bestForFinish = s;
     }
-    if (bestForFinish) systems.push(bestForFinish);
+    if (bestForFinish) allSystems.push(bestForFinish);
   }
-  systems.sort(compareSystems);
+  allSystems.sort(compareSystems);
+
+  // One line per product: other sheens of the same product are folded into the best one.
+  const byVariant = new Map<string, SystemEvaluation>();
+  const systems: SystemEvaluation[] = [];
+  for (const s of allSystems) {
+    const key = variantKey(s.finish);
+    const kept = byVariant.get(key);
+    if (!kept) {
+      byVariant.set(key, s);
+      systems.push({ ...s, otherSheens: [] });
+    } else {
+      const shown = systems.find((x) => x.id === kept.id)!;
+      for (const sh of s.finish.sheens) if (!shown.finish.sheens.includes(sh) && !shown.otherSheens!.includes(sh)) shown.otherSheens!.push(sh);
+    }
+  }
 
   const best = systems[0] ?? null;
 
   let budgetPick: Pick | null = null;
   if (best && c.budgetMaxPerGallon !== null) {
-    const within = systems.filter((s) => s.finish.pricePerGallon !== null && s.finish.pricePerGallon <= c.budgetMaxPerGallon!);
+    const within = allSystems.filter((s) => s.finish.pricePerGallon !== null && s.finish.pricePerGallon <= c.budgetMaxPerGallon!);
     if (within.length === 0) {
-      warnings.push(`No finish at or under $${c.budgetMaxPerGallon}/gal in the catalogue (with a known price).`);
+      const anyPrice = allSystems.some((s) => s.finish.pricePerGallon !== null);
+      warnings.push(
+        anyPrice
+          ? `No finish at or under $${c.budgetMaxPerGallon}/gal in the catalogue (with a known price).`
+          : 'The budget filter needs prices, and no product has one yet. Import your price list (brand, code, price_per_gallon) on Products → Import CSV.',
+      );
     } else if (within[0].id === best.id) {
       budgetPick = { system: best, delta: null };
     } else {

@@ -11,8 +11,10 @@ import type {
   ExistingCoating,
   ExistingRuleTarget,
   JobCriteria,
+  ManufacturerSystem,
   Product,
   Ratings,
+  Sheen,
   Substrate,
 } from '../domain/types';
 import { RATING_KEYS } from '../domain/types';
@@ -137,6 +139,10 @@ export interface SystemEvaluation {
   weightedScore: number;
   limitedBy: FactorKey | null;
   limitReason: string | null;
+  /** What the finish's datasheet says to prime this substrate with. */
+  manufacturerAdvice: string | null;
+  /** Sheens offered by other datasheets of the same product (grouped in the results). */
+  otherSheens?: Sheen[];
   factors: Factor[];
   notes: string[];
   warnings: string[];
@@ -242,20 +248,45 @@ function substrateAdhesion(c: JobCriteria, layer: Product, rules: RuleSet): { sc
 }
 
 /**
- * The datasheet's list of recommended substrates describes where the product
- * is meant to be used (whether or not the surface is already painted).
+ * A substrate the datasheet lists as recommended earns a small bonus.
+ * Not being listed is neutral: lists parsed from datasheets are often partial.
+ * Explicit "do not use on" exclusions are handled in evaluateSystem.
  */
-function datasheetFit(c: JobCriteria, layer: Product, score: number, notes: string[]): number {
-  if (layer.approvedSubstrates.length === 0) return score;
-  if (layer.approvedSubstrates.includes(c.substrate)) return Math.min(98, score + 3);
-  notes.push(`${SUBSTRATE_INFO[c.substrate].label} is not in ${layer.name}'s datasheet list: confirm with the manufacturer.`);
-  return score - 5;
+function datasheetFit(c: JobCriteria, layer: Product, score: number): number {
+  return layer.approvedSubstrates.includes(c.substrate) ? Math.min(98, score + 3) : score;
+}
+
+/** Hard ceiling when a datasheet says "do not use on" the job's substrate. */
+const EXCLUDED_CAP = 15;
+
+/**
+ * The finish datasheet's own system for this substrate.
+ * - `binding`: a system the engine may reward: one written for this substrate,
+ *   a general one when the datasheet lists the substrate, or "self-priming" on
+ *   a listed substrate.
+ * - `advice`: what to tell the painter (may come from a general instruction).
+ */
+export function manufacturerSystem(finish: Product, substrate: Substrate): { binding: ManufacturerSystem | null; advice: ManufacturerSystem | null } {
+  const exact = finish.systems.find((s) => s.substrate === substrate) ?? null;
+  const general = finish.systems.find((s) => s.substrate === 'any') ?? null;
+  const listed = finish.approvedSubstrates.includes(substrate);
+  let binding = exact ?? (listed ? general : null);
+  if (!binding && listed && finish.features.includes('self_priming')) {
+    binding = { substrate, primerId: null, primerText: null, selfPriming: true };
+  }
+  return { binding, advice: exact ?? general };
+}
+
+/** How well a product holds as the first coat for this job (used to shortlist primers). */
+export function firstCoatScore(c: JobCriteria, product: Product, rules: RuleSet = DEFAULT_RULES): number {
+  if (product.excludedSubstrates.includes(c.substrate)) return 0;
+  return adhesionFactor(c, product, rules).score;
 }
 
 function adhesionFactor(c: JobCriteria, first: Product, rules: RuleSet): Factor {
   if (c.existingCoating === 'none') {
     const { score: base, notes } = substrateAdhesion(c, first, rules);
-    const score = datasheetFit(c, first, base, notes);
+    const score = datasheetFit(c, first, base);
     return {
       key: 'adhesion',
       label: 'Adhesion to substrate',
@@ -289,7 +320,7 @@ function adhesionFactor(c: JobCriteria, first: Product, rules: RuleSet): Factor 
       notes.push('Scraped areas expose bare substrate:', ...bare.notes);
     }
   }
-  score = datasheetFit(c, first, score, notes);
+  score = datasheetFit(c, first, score);
 
   return {
     key: 'adhesion',
@@ -394,14 +425,31 @@ export function evaluateSystem(
 
   // 1. Adhesion of the first coat (to the substrate or the old paint)
   const adhesion = adhesionFactor(c, first, rules);
-  if (
-    primer &&
-    c.existingCoating === 'none' &&
-    finish.approvedSubstrates.length > 0 &&
-    !finish.approvedSubstrates.includes(c.substrate)
-  ) {
-    adhesion.score = Math.max(0, adhesion.score - 5);
-    adhesion.note = [adhesion.note, `${finish.name}'s datasheet doesn't list this substrate, even primed.`].filter(Boolean).join(' ');
+  const addNote = (f: Factor, note: string) => (f.note = [f.note, note].filter(Boolean).join(' '));
+
+  // The finish manufacturer's own system for this substrate (new work only).
+  const ms = c.existingCoating === 'none' ? manufacturerSystem(finish, c.substrate) : null;
+  const system = ms?.binding ?? null;
+  const manufacturerAdvice = ms?.advice
+    ? ms.advice.selfPriming
+      ? `Self-priming${ms.advice.substrate === 'any' ? '' : ' on this substrate'} (no separate primer needed).`
+      : ms.advice.primerText
+    : null;
+  if (system) {
+    const specified = primer ? !!system.primerId && system.primerId === primer.id : system.selfPriming;
+    // The manufacturer's word raises confidence (up to +15, max 88) but doesn't erase a known failure pattern.
+    if (specified && adhesion.score >= INCOMPATIBLE_BELOW && adhesion.score < 88) {
+      adhesion.score = Math.min(88, adhesion.score + 15);
+      addNote(adhesion, primer ? `${finish.brand} specifies this primer for this substrate.` : `${finish.brand}: self-priming on this substrate.`);
+    }
+  }
+
+  // Datasheet exclusions ("not for floors or decks") apply to every coat of the system.
+  for (const layer of primer ? [primer, finish] : [finish]) {
+    if (layer.excludedSubstrates.includes(c.substrate)) {
+      adhesion.score = Math.min(adhesion.score, EXCLUDED_CAP);
+      addNote(adhesion, `${layer.name}'s datasheet says not to use it on ${SUBSTRATE_INFO[c.substrate].label.toLowerCase()}.`);
+    }
   }
   factors.push(adhesion);
   if (c.existingCoating !== 'none' && c.condition === 'peeling') {
@@ -414,7 +462,10 @@ export function evaluateSystem(
 
   // 2. Finish over primer
   if (primer) {
-    const ic = topcoatOverPrimer(primer, finish);
+    let ic = topcoatOverPrimer(primer, finish);
+    if (system?.primerId === primer.id && ic.score >= INCOMPATIBLE_BELOW) {
+      ic = { score: Math.max(ic.score, 96), note: 'Manufacturer-specified system (finish datasheet).' };
+    }
     factors.push({
       key: 'intercoat',
       label: FACTOR_LABEL.intercoat,
@@ -532,6 +583,7 @@ export function evaluateSystem(
     weightedScore: round1(weighted),
     limitedBy,
     limitReason,
+    manufacturerAdvice,
     factors,
     notes: [...new Set(notes)],
     warnings: [...new Set(warnings)],

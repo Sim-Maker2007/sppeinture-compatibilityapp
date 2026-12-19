@@ -198,3 +198,81 @@ describe('regressions', () => {
     }
   });
 });
+
+describe('datasheet data from manufacturers', () => {
+  const finish = (patch: Partial<Product>): Product => ({ ...byId('sample-ext-standard-acrylic'), ...patch });
+
+  it('a "do not use on" exclusion caps the system, whichever coat has it', () => {
+    const c = job({ substrate: 'wood_deck' });
+    const excludedFinish = evaluateSystem(c, finish({ excludedSubstrates: ['wood_deck'] }), null);
+    expect(excludedFinish.score).toBeLessThanOrEqual(25);
+    expect(excludedFinish.factors[0].note).toMatch(/not to use it on/);
+    const excludedPrimer = evaluateSystem(c, byId('sample-ext-standard-acrylic'), { ...byId('sample-bonding-primer'), excludedSubstrates: ['wood_deck'] });
+    expect(excludedPrimer.score).toBeLessThanOrEqual(25);
+  });
+
+  it('substrates missing from a partial datasheet list are neutral', () => {
+    const c = job({ substrate: 'fiber_cement' });
+    const none = evaluateSystem(c, finish({ approvedSubstrates: [] }), null);
+    const other = evaluateSystem(c, finish({ approvedSubstrates: ['drywall'] }), null);
+    const listed = evaluateSystem(c, finish({ approvedSubstrates: ['fiber_cement'] }), null);
+    expect(other.score).toBe(none.score);
+    expect(listed.factors[0].score).toBeGreaterThan(none.factors[0].score);
+  });
+
+  it("prefers the primer the finish's datasheet specifies and shows its advice", () => {
+    const primerA = { ...byId('sample-bonding-primer'), id: 'primer-a', name: 'Primer A' };
+    const primerB = { ...byId('sample-bonding-primer'), id: 'primer-b', name: 'Primer B' };
+    const f = finish({
+      id: 'fin',
+      systems: [{ substrate: 'vinyl_siding', primerId: 'primer-b', primerText: '1 coat Primer B', selfPriming: false }],
+    });
+    const r = recommend(job({ substrate: 'vinyl_siding', darkColor: false }), [primerA, primerB, f]);
+    const s = r.systems.find((x) => x.finish.id === 'fin')!;
+    expect(s.primer?.id).toBe('primer-b');
+    expect(s.manufacturerAdvice).toBe('1 coat Primer B');
+    expect(s.factors.find((x) => x.key === 'intercoat')!.score).toBe(96);
+  });
+
+  it('manufacturer self-priming lifts a weak bare-substrate score but never an incompatible one', () => {
+    const c = job({ substrate: 'drywall', location: 'interior', climate: INTERIOR });
+    const base = evaluateSystem(c, finish({ interior: true }), null);
+    const self = evaluateSystem(
+      c,
+      finish({ interior: true, approvedSubstrates: ['drywall'], systems: [{ substrate: 'any', primerId: null, primerText: null, selfPriming: true }] }),
+      null,
+    );
+    expect(self.factors[0].score).toBeGreaterThanOrEqual(Math.max(88, base.factors[0].score));
+    const galv = evaluateSystem(
+      job({ substrate: 'galvanized' }),
+      { ...byId('sample-alkyd-enamel'), systems: [{ substrate: 'any', primerId: null, primerText: null, selfPriming: true }] },
+      null,
+    );
+    expect(galv.factors[0].score).toBeLessThan(30);
+  });
+
+  it('a general (substrate-less) system never lifts a substrate the datasheet does not list', () => {
+    const c = job({ substrate: 'wood_deck', traffic: 'high' });
+    const primer = { ...byId('sample-oil-wood-primer'), id: 'p1' };
+    const general = finish({ id: 'f1', systems: [{ substrate: 'any', primerId: 'p1', primerText: 'Use primer P1', selfPriming: false }] });
+    const s = evaluateSystem(c, general, primer);
+    expect(s.factors[0].score).toBeLessThan(60);
+    expect(s.manufacturerAdvice).toBe('Use primer P1');
+  });
+
+  it('a self-priming product is self-priming on the substrates its datasheet lists', () => {
+    const c = job({ substrate: 'vinyl_siding' });
+    const plain = evaluateSystem(c, finish({ features: [] }), null);
+    const self = evaluateSystem(c, finish({ features: ['self_priming'], approvedSubstrates: ['vinyl_siding'] }), null);
+    expect(self.factors[0].score).toBeGreaterThan(plain.factors[0].score);
+  });
+
+  it('groups sheen variants of the same product into one result', () => {
+    const base = byId('sample-ext-standard-acrylic');
+    const flat = { ...base, id: 'd-flat', name: 'Duration Exterior Flat', productLine: 'Duration Exterior', sheens: ['flat' as const] };
+    const satin = { ...base, id: 'd-satin', name: 'Duration Exterior Satin', productLine: 'Duration Exterior', sheens: ['satin' as const] };
+    const r = recommend(job({ substrate: 'fiber_cement' }), [flat, satin]);
+    expect(r.systems).toHaveLength(1);
+    expect(r.systems[0].otherSheens).toEqual([r.systems[0].finish.id === 'd-flat' ? 'satin' : 'flat']);
+  });
+});

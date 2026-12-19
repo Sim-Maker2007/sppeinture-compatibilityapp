@@ -41,7 +41,34 @@ After the import, **Download datasheets** fetches each product's `datasheet_url`
 indexes the text for the Ask page and the AI explanations. You can also let the AI fill fields that are
 still empty from the datasheet: it never overwrites a value from your file.
 
-The app ships with **fictional "Sample Co." demo products** so it works on day one. Remove them from the Products page once your real products are in.
+### The bundled manufacturer catalogue
+
+`seed/paint_compat_db.zip` is a datasheet extraction for **MF Paints, Sherwin-Williams and Benjamin Moore**
+(727 technical data sheets, extracted 2026-12-18). On first start with an empty database it is loaded
+automatically: 583 products active in the advisor, the manufacturers' own primer → finish systems per
+substrate, "do not use on" exclusions, and the full datasheet text indexed for search. Products that
+aren't paint systems (hardeners, cleaners, line-marking paint, roof coatings), discontinued ones, and
+ones missing their chemistry or interior/exterior use are imported **inactive**, with the reason in
+their notes.
+
+What the import uses, and what it doesn't:
+
+- **Used: facts from the datasheets.** Specs, sheens, recommended and excluded surfaces, manufacturer systems,
+  MPI numbers and datasheet text. Surfaces mentioned in the sheets were detected automatically, so lists can be
+  partial: a surface that isn't listed is treated as neutral, not as a negative.
+- **Estimated: the 1–5 ratings.** They start from each chemistry's typical value, adjusted by the package's
+  market tier (premium +0.5 UV/wear, contractor −0.5 UV, builder −1 UV). They are stored on each product,
+  marked in its notes, and editable.
+- **Not imported: the package's own rule tables** (its "EPI" scores). The app keeps its own compatibility
+  rules, editable on the Compatibility rules page, so there is one source of truth.
+- **Not in the package: prices.** Add them with a CSV of `brand, code, price_per_gallon` (Import CSV) to enable
+  the budget comparisons.
+
+To refresh the catalogue later (new datasheets, new products), upload a newer `paint_compat_db.zip` on
+**Products → Import CSV → Import a datasheet data package**. Datasheet facts are updated; your prices,
+ratings, notes, active/inactive choices, category, chemistry and use are kept.
+
+Without the package (`SEED_DATA_PACKAGE=false`), the app starts with fictional "Sample Co." demo products instead.
 
 ## Quick start
 
@@ -110,8 +137,9 @@ src/lib/domain/   vocabulary, catalogue (substrates, chemistries, climates), def
 src/lib/engine/   scoring + ranking + prep checklist (pure functions, tested)
 src/lib/db/       Drizzle schema, queries, seeding
 src/lib/ai/       OpenRouter client and the four AI tasks
-src/lib/search/   chunking + BM25 search over datasheets
-src/lib/import/   CSV import/export, English/French value normalisation
+src/lib/search/   chunking, FR/EN term expansion (datasheet search runs on SQLite FTS5)
+src/lib/import/   CSV import/export, English/French value normalisation, data-package import
+seed/             bundled manufacturer catalogue (paint_compat_db.zip), loaded on first start
 src/app/          pages and API routes
 ```
 

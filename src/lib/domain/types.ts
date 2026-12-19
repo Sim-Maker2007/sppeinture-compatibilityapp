@@ -124,10 +124,30 @@ export interface Product {
   ratings: Partial<Ratings>;
   /** Substrates the datasheet explicitly lists as recommended. Empty = not stated. */
   approvedSubstrates: Substrate[];
+  /** Substrates the datasheet says NOT to use it on ("not for decks"). */
+  excludedSubstrates: Substrate[];
+  /** The manufacturer's own systems from the datasheet (read-only, from data packages). */
+  systems: ManufacturerSystem[];
+  /** Market positioning (premium, contractor, builder…) when known. Informational. */
+  tier: string | null;
   notes: string | null;
   datasheetUrl: string | null;
   isSample: boolean;
   active: boolean;
+}
+
+/**
+ * One substrate entry of a manufacturer's recommended system, from the
+ * finish's datasheet: which primer to use (or that none is needed).
+ */
+export interface ManufacturerSystem {
+  /** 'any' = applies to all substrates ("No primer needed"). */
+  substrate: Substrate | 'any';
+  /** Product id of the primer when it is in the catalogue. */
+  primerId: string | null;
+  /** The primer step as printed on the datasheet. */
+  primerText: string | null;
+  selfPriming: boolean;
 }
 
 export interface ClimateInput {

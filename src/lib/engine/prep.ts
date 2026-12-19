@@ -64,6 +64,9 @@ export function prepSteps(c: JobCriteria, best: SystemEvaluation | null): PrepSt
   }
 
   if (best) {
+    if (best.manufacturerAdvice) {
+      steps.push({ kind: 'required', text: `${best.finish.brand} datasheet (${best.finish.name}), priming this substrate: ${best.manufacturerAdvice}` });
+    }
     if (best.primer) {
       const wait = best.primer.recoatHours ? `${best.primer.recoatHours} h` : 'the datasheet recoat time';
       steps.push({ kind: 'required', text: `Prime with ${best.primer.brand} ${best.primer.name}. Wait ${wait} before the finish.` });
