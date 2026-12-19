@@ -1,0 +1,75 @@
+import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import type { Category, Chemistry, Feature, Ratings, Sheen, Substrate } from '../domain/types';
+
+export const products = sqliteTable('products', {
+  id: text('id').primaryKey(),
+  brand: text('brand').notNull(),
+  name: text('name').notNull(),
+  productLine: text('product_line'),
+  code: text('code'),
+  category: text('category').$type<Category>().notNull(),
+  chemistry: text('chemistry').$type<Chemistry>().notNull(),
+  interior: integer('interior', { mode: 'boolean' }).notNull(),
+  exterior: integer('exterior', { mode: 'boolean' }).notNull(),
+  sheens: text('sheens', { mode: 'json' }).$type<Sheen[]>().notNull().$defaultFn(() => []),
+  pricePerGallon: real('price_per_gallon'),
+  coverageSqftPerGal: real('coverage_sqft_per_gal'),
+  volumeSolidsPct: real('volume_solids_pct'),
+  vocGL: real('voc_g_l'),
+  minAppTempC: real('min_app_temp_c'),
+  maxAppTempC: real('max_app_temp_c'),
+  recoatHours: real('recoat_hours'),
+  features: text('features', { mode: 'json' }).$type<Feature[]>().notNull().$defaultFn(() => []),
+  ratings: text('ratings', { mode: 'json' }).$type<Partial<Ratings>>().notNull().$defaultFn(() => ({})),
+  approvedSubstrates: text('approved_substrates', { mode: 'json' }).$type<Substrate[]>().notNull().$defaultFn(() => []),
+  notes: text('notes'),
+  datasheetUrl: text('datasheet_url'),
+  datasheetFile: text('datasheet_file'),
+  datasheetText: text('datasheet_text'),
+  isSample: integer('is_sample', { mode: 'boolean' }).notNull().default(false),
+  active: integer('active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
+});
+
+/** Datasheet text split into passages for search / AI grounding. */
+export const datasheetChunks = sqliteTable(
+  'datasheet_chunks',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    idx: integer('idx').notNull(),
+    text: text('text').notNull(),
+  },
+  (t) => [index('datasheet_chunks_product_idx').on(t.productId)],
+);
+
+/**
+ * Compatibility matrix cells.
+ *   kind = 'substrate': target = substrate id, chemistry = first coat
+ *   kind = 'existing' : target = existing coating, chemistry = new coat
+ */
+export const compatRules = sqliteTable(
+  'compat_rules',
+  {
+    kind: text('kind').$type<'substrate' | 'existing'>().notNull(),
+    target: text('target').notNull(),
+    chemistry: text('chemistry').$type<Chemistry>().notNull(),
+    score: integer('score').notNull(),
+    note: text('note'),
+    isCustom: integer('is_custom', { mode: 'boolean' }).notNull().default(false),
+    updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.kind, t.target, t.chemistry] })],
+);
+
+export type ProductRow = typeof products.$inferSelect;
+export type ProductInsert = typeof products.$inferInsert;
+
+/** Small key/value store for app state (e.g. "samples already seeded"). */
+export const meta = sqliteTable('meta', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+});

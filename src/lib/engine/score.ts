@@ -1,0 +1,539 @@
+import { CHEMISTRY_INFO, FEATURE_INFO, MOISTURE_LABEL, SUBSTRATE_INFO, SUN_LABEL, TRAFFIC_LABEL } from '../domain/catalog';
+import {
+  DEFAULT_EXISTING_RULES,
+  DEFAULT_SUBSTRATE_RULES,
+  FEATURE_BOOSTS,
+  INCOMPATIBLE_BELOW,
+  type RuleCell,
+} from '../domain/rules-seed';
+import type {
+  Chemistry,
+  ExistingCoating,
+  ExistingRuleTarget,
+  JobCriteria,
+  Product,
+  Ratings,
+  Substrate,
+} from '../domain/types';
+import { RATING_KEYS } from '../domain/types';
+
+/**
+ * HOLD SCORE
+ * ----------
+ * A 0–100 estimate of how well a coating SYSTEM (optional primer + finish)
+ * will perform for a given job, relative to an ideal system. It combines:
+ *   - gating factors (adhesion, primer↔finish compatibility, application
+ *     temperature, heat on vinyl): if one of these is bad the system fails
+ *     no matter how good the rest is, so it caps the score;
+ *   - performance factors (flexibility, UV, moisture, wear, mildew,
+ *     breathability): job requirement (1–5) vs product rating (1–5).
+ * Everything is deterministic and explainable: the AI layer never invents
+ * these numbers, it only explains them.
+ */
+
+export type FactorKey =
+  | 'adhesion'
+  | 'intercoat'
+  | 'flexibility'
+  | 'uv'
+  | 'moisture'
+  | 'abrasion'
+  | 'mildew'
+  | 'breathability'
+  | 'application'
+  | 'heat';
+
+export const FACTOR_LABEL: Record<FactorKey, string> = {
+  adhesion: 'Adhesion',
+  intercoat: 'Primer ↔ finish',
+  flexibility: 'Flexibility vs movement',
+  uv: 'UV / sun',
+  moisture: 'Moisture',
+  abrasion: 'Wear / traffic',
+  mildew: 'Mildew',
+  breathability: 'Breathability',
+  application: 'Application temp.',
+  heat: 'Heat on vinyl',
+};
+
+/** How each factor is phrased when explaining a difference between two systems. */
+export const FACTOR_REASON: Record<FactorKey, string> = {
+  adhesion: 'adhesion to the surface',
+  intercoat: 'primer/finish compatibility',
+  flexibility: 'substrate expansion & movement (flexibility)',
+  uv: 'sun exposure (UV resistance)',
+  moisture: 'moisture exposure',
+  abrasion: 'wear & traffic',
+  mildew: 'mildew / humidity',
+  breathability: 'breathability (trapped moisture)',
+  application: 'application temperature',
+  heat: 'heat build-up on vinyl',
+};
+
+const BASE_WEIGHT: Record<FactorKey, number> = {
+  adhesion: 28,
+  intercoat: 10,
+  flexibility: 14,
+  uv: 16,
+  moisture: 12,
+  abrasion: 8,
+  mildew: 6,
+  breathability: 6,
+  application: 8,
+  heat: 8,
+};
+
+/** Points lost per rating level below what the job requires. */
+export const POINTS_PER_LEVEL = 22;
+/** Gating factor below this caps the overall score at factor + GATING_MARGIN. */
+const GATING_THRESHOLD = 75;
+const GATING_MARGIN = 10;
+/** Performance factor below this caps the overall score at factor + PERF_MARGIN. */
+const PERF_THRESHOLD = 50;
+const PERF_MARGIN = 25;
+const PEELING_CAP = 80;
+/** Assumed minimum application temperature when a datasheet value is missing. */
+const DEFAULT_MIN_APP_TEMP = 10;
+
+export interface RuleSet {
+  substrate: Record<Substrate, Record<Chemistry, RuleCell>>;
+  existing: Record<ExistingRuleTarget, Record<Chemistry, RuleCell>>;
+}
+
+export const DEFAULT_RULES: RuleSet = {
+  substrate: DEFAULT_SUBSTRATE_RULES,
+  existing: DEFAULT_EXISTING_RULES,
+};
+
+export interface Factor {
+  key: FactorKey;
+  label: string;
+  score: number;
+  weight: number;
+  gating: boolean;
+  /** For performance factors: job requirement and system rating on the 1–5 scale. */
+  required?: number;
+  actual?: number;
+  note: string | null;
+}
+
+export interface Requirements {
+  flexibility: number;
+  uv: number | null;
+  moisture: number;
+  abrasion: number;
+  mildew: number;
+  breathability: number | null;
+  tempSwing: number;
+}
+
+export interface SystemEvaluation {
+  id: string;
+  finish: Product;
+  primer: Product | null;
+  /** Final hold score 0–100. */
+  score: number;
+  /** Weighted average before weakest-link caps. */
+  weightedScore: number;
+  limitedBy: FactorKey | null;
+  limitReason: string | null;
+  factors: Factor[];
+  notes: string[];
+  warnings: string[];
+}
+
+/**
+ * Material cost per gallon of finish, counting one coat of primer for two
+ * coats of finish. Null when the finish price is unknown.
+ */
+export function systemCost(s: Pick<SystemEvaluation, 'finish' | 'primer'>): number | null {
+  if (s.finish.pricePerGallon === null) return null;
+  const primer = s.primer?.pricePerGallon ?? 0;
+  return Math.round((s.finish.pricePerGallon + primer / 2) * 100) / 100;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const round1 = (v: number) => Math.round(v * 10) / 10;
+
+export function resolveRatings(p: Product): Ratings {
+  const base = CHEMISTRY_INFO[p.chemistry].baseline;
+  const out = { ...base };
+  for (const k of RATING_KEYS) {
+    const v = p.ratings?.[k];
+    if (typeof v === 'number' && v >= 1 && v <= 5) out[k] = v;
+  }
+  return out;
+}
+
+export function computeRequirements(c: JobCriteria): Requirements {
+  const sub = SUBSTRATE_INFO[c.substrate];
+  const exterior = c.location === 'exterior';
+  const tempSwing = exterior ? c.climate.maxTempC - c.climate.minTempC : 10;
+
+  let flex = sub.movement;
+  if (exterior) {
+    if (tempSwing >= 60) flex += 1;
+    else if (tempSwing >= 45) flex += 0.5;
+    if (c.darkColor) flex += 0.5;
+  } else {
+    flex -= 0.5;
+  }
+
+  const uv = exterior ? { shade: 2, partial: 3.5, full: 4.5 }[c.sun] : null;
+
+  let moisture = { dry: 1, occasional: 2.5, frequent: 4, immersion: 5 }[c.moisture];
+  if (exterior && c.climate.freezeThaw) moisture += 0.5;
+  moisture = Math.max(moisture, sub.moistureFloor ?? 0);
+
+  const abrasion = Math.max({ low: 1.5, moderate: 3, high: 4.5 }[c.traffic], sub.abrasionFloor ?? 0);
+
+  let mildew = { low: 2, moderate: 3, high: 4 }[c.climate.humidity];
+  if ((exterior && c.sun === 'shade') || c.moisture === 'frequent') mildew += 0.5;
+
+  let breathability: number | null = null;
+  if (exterior && sub.masonry) breathability = c.climate.freezeThaw ? 4 : 3;
+  else if (exterior && sub.wood) breathability = 3;
+
+  return {
+    flexibility: clamp(flex, 1, 5),
+    uv,
+    moisture: clamp(moisture, 1, 5),
+    abrasion: clamp(abrasion, 1, 5),
+    mildew: clamp(mildew, 1, 5),
+    breathability,
+    tempSwing,
+  };
+}
+
+export function lookupSubstrate(rules: RuleSet, substrate: Substrate, chem: Chemistry): RuleCell {
+  return rules.substrate[substrate]?.[chem] ?? DEFAULT_SUBSTRATE_RULES[substrate][chem];
+}
+
+export function lookupExisting(rules: RuleSet, existing: Exclude<ExistingCoating, 'none'>, chem: Chemistry): RuleCell {
+  if (existing === 'unknown') {
+    const latex = lookupExisting(rules, 'acrylic_latex', chem);
+    const oil = lookupExisting(rules, 'alkyd', chem);
+    const worst = latex.score <= oil.score ? latex : oil;
+    return {
+      score: worst.score,
+      note: 'Unknown old paint: scored as the worse of latex or oil. Identify it with the alcohol test.',
+    };
+  }
+  return rules.existing[existing]?.[chem] ?? DEFAULT_EXISTING_RULES[existing][chem];
+}
+
+function substrateAdhesion(c: JobCriteria, layer: Product, rules: RuleSet): { score: number; notes: string[] } {
+  const cell = lookupSubstrate(rules, c.substrate, layer.chemistry);
+  let score = cell.score;
+  const notes: string[] = cell.note ? [cell.note] : [];
+
+  if (score >= INCOMPATIBLE_BELOW) {
+    const boosts = FEATURE_BOOSTS[c.substrate] ?? {};
+    for (const f of layer.features) {
+      const b = boosts[f];
+      if (b !== undefined && b > score) {
+        score = b;
+        notes.push(`${FEATURE_INFO[f].label} formula suits ${SUBSTRATE_INFO[c.substrate].label.toLowerCase()}.`);
+      }
+    }
+  }
+
+  return { score, notes };
+}
+
+/**
+ * The datasheet's list of recommended substrates describes where the product
+ * is meant to be used (whether or not the surface is already painted).
+ */
+function datasheetFit(c: JobCriteria, layer: Product, score: number, notes: string[]): number {
+  if (layer.approvedSubstrates.length === 0) return score;
+  if (layer.approvedSubstrates.includes(c.substrate)) return Math.min(98, score + 3);
+  notes.push(`${SUBSTRATE_INFO[c.substrate].label} is not in ${layer.name}'s datasheet list: confirm with the manufacturer.`);
+  return score - 5;
+}
+
+function adhesionFactor(c: JobCriteria, first: Product, rules: RuleSet): Factor {
+  if (c.existingCoating === 'none') {
+    const { score: base, notes } = substrateAdhesion(c, first, rules);
+    const score = datasheetFit(c, first, base, notes);
+    return {
+      key: 'adhesion',
+      label: 'Adhesion to substrate',
+      score: clamp(Math.round(score), 0, 100),
+      weight: BASE_WEIGHT.adhesion,
+      gating: true,
+      note: notes.join(' ') || null,
+    };
+  }
+
+  const cell = lookupExisting(rules, c.existingCoating, first.chemistry);
+  let score = cell.score;
+  const notes: string[] = cell.note ? [cell.note] : [];
+  const has = (f: Product['features'][number]) => first.features.includes(f);
+
+  if (c.condition === 'glossy') {
+    const bonds = has('bonding') || first.chemistry === 'bonding_acrylic' || first.chemistry === 'shellac';
+    if (!bonds) {
+      score -= 20;
+      notes.push('Glossy surface: even after scuff-sanding, a bonding primer is the safer route.');
+    }
+  } else if (c.condition === 'chalking') {
+    const binds = has('chalk_binding') || first.chemistry === 'alkyd' || first.chemistry === 'waterborne_alkyd';
+    score -= binds ? 5 : 20;
+    if (!binds) notes.push('Residual chalk weakens adhesion: use a chalk-binding or oil-based primer.');
+  } else if (c.condition === 'peeling') {
+    score -= 10;
+    const bare = substrateAdhesion(c, first, rules);
+    if (bare.score < score) {
+      score = bare.score;
+      notes.push('Scraped areas expose bare substrate:', ...bare.notes);
+    }
+  }
+  score = datasheetFit(c, first, score, notes);
+
+  return {
+    key: 'adhesion',
+    label: 'Adhesion over existing coat',
+    score: clamp(Math.round(score), 0, 100),
+    weight: BASE_WEIGHT.adhesion,
+    gating: true,
+    note: notes.join(' ') || null,
+  };
+}
+
+/** Compatibility of the finish coat over the primer of the system. */
+export function topcoatOverPrimer(primer: Product, finish: Product): RuleCell {
+  const p = primer.chemistry;
+  const f = finish.chemistry;
+  const twoK = (x: Chemistry) => x === 'epoxy_2k' || x === 'polyurethane_2k';
+  let cell: RuleCell;
+
+  if (f === 'oil_stain') cell = { score: 15, note: 'Penetrating stains must go on bare wood, not over a primer.' };
+  else if (f === 'silicate')
+    cell =
+      p === 'silicate'
+        ? { score: 92, note: null }
+        : { score: 25, note: 'Silicate paints need bare mineral substrate or a silicate primer.' };
+  else if (twoK(f) && !twoK(p))
+    cell = { score: 40, note: '2-part solvent topcoats can lift 1-part primers: use the primer from the same system.' };
+  else if (f === 'alkyd' && p === 'elastomeric') cell = { score: 25, note: null };
+  else if (f === 'elastomeric' && (p === 'alkyd' || p === 'waterborne_alkyd'))
+    cell = { score: 70, note: 'Elastomerics usually call for a masonry/acrylic primer, not an alkyd.' };
+  else if (f === 'alkyd' && (p === 'acrylic_latex' || p === 'vinyl_acrylic' || p === 'bonding_acrylic'))
+    cell = { score: 82, note: 'Alkyd over an acrylic primer works, but the stiffer alkyd may check with time.' };
+  else cell = { score: 92, note: null };
+
+  if (cell.score >= 80 && primer.brand.trim().toLowerCase() === finish.brand.trim().toLowerCase()) {
+    cell = { score: Math.min(95, cell.score + 2), note: cell.note ?? 'Same-brand system.' };
+  }
+  return cell;
+}
+
+function perfFactor(key: FactorKey, required: number, actual: number, note: string | null): Factor {
+  const deficit = Math.max(0, required - actual);
+  const score = clamp(Math.round(100 - deficit * POINTS_PER_LEVEL), 5, 100);
+  return {
+    key,
+    label: FACTOR_LABEL[key],
+    score,
+    weight: round1(BASE_WEIGHT[key] * clamp(required / 3, 0.4, 1.6)),
+    gating: false,
+    required: round1(required),
+    actual: round1(actual),
+    note: deficit > 0 ? note : null,
+  };
+}
+
+function applicationFactor(c: JobCriteria, layers: Product[]): Factor | null {
+  if (c.applicationTempC === null) return null;
+  const t = c.applicationTempC;
+  let minApp = -Infinity;
+  let minBy: Product | null = null;
+  let assumed = false;
+  for (const l of layers) {
+    const m = l.minAppTempC ?? DEFAULT_MIN_APP_TEMP;
+    if (l.minAppTempC === null) assumed = true;
+    if (m > minApp) {
+      minApp = m;
+      minBy = l;
+    }
+  }
+  const maxApps = layers.map((l) => l.maxAppTempC).filter((v): v is number => v !== null);
+  const maxApp = maxApps.length ? Math.min(...maxApps) : null;
+
+  let score = 100;
+  let note: string | null = null;
+  const src = assumed ? ' (typical value assumed: not on file)' : '';
+  if (t < minApp) {
+    score = 20;
+    note = `${t} °C is below the ${minApp} °C minimum of ${minBy?.name}${src}: the film won't form properly.`;
+  } else if (t < minApp + 3) {
+    score = 70;
+    note = `Within 3 °C of the ${minApp} °C minimum of ${minBy?.name}${src}: watch overnight lows and dew point.`;
+  } else if (maxApp !== null && t > maxApp) {
+    score = 60;
+    note = `Above the ${maxApp} °C maximum application temperature.`;
+  }
+  return { key: 'application', label: FACTOR_LABEL.application, score, weight: BASE_WEIGHT.application, gating: true, note };
+}
+
+export function evaluateSystem(
+  c: JobCriteria,
+  finish: Product,
+  primer: Product | null,
+  rules: RuleSet = DEFAULT_RULES,
+  req: Requirements = computeRequirements(c),
+): SystemEvaluation {
+  const factors: Factor[] = [];
+  const warnings: string[] = [];
+  const caps: { key: FactorKey; cap: number; reason: string }[] = [];
+  const first = primer ?? finish;
+  const fR = resolveRatings(finish);
+  const pR = primer ? resolveRatings(primer) : null;
+  const exterior = c.location === 'exterior';
+
+  // 1. Adhesion of the first coat (to the substrate or the old paint)
+  const adhesion = adhesionFactor(c, first, rules);
+  if (
+    primer &&
+    c.existingCoating === 'none' &&
+    finish.approvedSubstrates.length > 0 &&
+    !finish.approvedSubstrates.includes(c.substrate)
+  ) {
+    adhesion.score = Math.max(0, adhesion.score - 5);
+    adhesion.note = [adhesion.note, `${finish.name}'s datasheet doesn't list this substrate, even primed.`].filter(Boolean).join(' ');
+  }
+  factors.push(adhesion);
+  if (c.existingCoating !== 'none' && c.condition === 'peeling') {
+    caps.push({
+      key: 'adhesion',
+      cap: PEELING_CAP,
+      reason: 'Old peeling paint stays under the new system: it can only hold as well as what is left underneath.',
+    });
+  }
+
+  // 2. Finish over primer
+  if (primer) {
+    const ic = topcoatOverPrimer(primer, finish);
+    factors.push({
+      key: 'intercoat',
+      label: FACTOR_LABEL.intercoat,
+      score: ic.score,
+      weight: BASE_WEIGHT.intercoat,
+      gating: true,
+      note: ic.note,
+    });
+  }
+
+  // 3. Flexibility vs substrate movement and temperature swing (a brittle primer drags the stack down)
+  const flexActual = pR ? fR.flexibility * 0.7 + pR.flexibility * 0.3 : fR.flexibility;
+  factors.push(
+    perfFactor(
+      'flexibility',
+      req.flexibility,
+      flexActual,
+      exterior
+        ? `${SUBSTRATE_INFO[c.substrate].label} with a ${req.tempSwing} °C seasonal swing needs a more flexible film.`
+        : 'Film may be too rigid for this substrate.',
+    ),
+  );
+
+  // 4. UV (exterior only)
+  if (req.uv !== null) {
+    factors.push(
+      perfFactor('uv', req.uv, fR.uv, `${SUN_LABEL[c.sun]}: expect earlier fading, chalking and embrittlement.`),
+    );
+  }
+
+  // 5. Moisture
+  const moisture = perfFactor('moisture', req.moisture, fR.moisture, `${MOISTURE_LABEL[c.moisture]}: water resistance is short of the need.`);
+  if (c.moisture === 'immersion' && !finish.features.includes('immersion_rated')) {
+    moisture.score = Math.min(moisture.score, 30);
+    moisture.note = 'Not rated for immersion service.';
+  }
+  factors.push(moisture);
+
+  // 6. Abrasion
+  factors.push(perfFactor('abrasion', req.abrasion, fR.abrasion, `${TRAFFIC_LABEL[c.traffic]}: film will wear faster.`));
+
+  // 7. Mildew
+  const mildewActual = Math.max(fR.mildew, finish.features.includes('mildew_resistant') ? 4 : 0);
+  factors.push(perfFactor('mildew', req.mildew, mildewActual, 'Humid / shaded conditions: mildew likely without a mildewcide.'));
+
+  // 8. Breathability (exterior wood & masonry)
+  if (req.breathability !== null) {
+    const b = pR ? Math.min(fR.breathability, pR.breathability) : fR.breathability;
+    factors.push(
+      perfFactor(
+        'breathability',
+        req.breathability,
+        b,
+        SUBSTRATE_INFO[c.substrate].masonry && c.climate.freezeThaw
+          ? 'Low-permeability film on masonry in a freeze-thaw climate: trapped moisture can blister the paint or spall the surface.'
+          : 'Low-permeability film: moisture can get trapped and blister the paint.',
+      ),
+    );
+  }
+
+  // 9. Application temperature
+  const app = applicationFactor(c, primer ? [primer, finish] : [finish]);
+  if (app) factors.push(app);
+
+  // 10. Heat build-up on vinyl / PVC
+  if (exterior && (c.substrate === 'vinyl_siding' || c.substrate === 'pvc_trim')) {
+    const safe = finish.features.includes('vinyl_safe');
+    factors.push({
+      key: 'heat',
+      label: FACTOR_LABEL.heat,
+      score: safe ? 100 : c.darkColor ? 35 : 85,
+      weight: BASE_WEIGHT.heat,
+      gating: true,
+      note: safe
+        ? null
+        : c.darkColor
+          ? 'Dark colour without a vinyl-safe formula: heat build-up can warp the siding.'
+          : 'Not flagged vinyl-safe: stay as light as or lighter than the original colour.',
+    });
+  }
+
+  // Weighted average + weakest-link caps
+  const totalW = factors.reduce((a, f) => a + f.weight, 0);
+  const weighted = factors.reduce((a, f) => a + f.weight * f.score, 0) / totalW;
+
+  for (const f of factors) {
+    if (f.gating && f.score < GATING_THRESHOLD) {
+      caps.push({ key: f.key, cap: f.score + GATING_MARGIN, reason: f.note ?? `${f.label} is the weak point.` });
+    } else if (!f.gating && f.score < PERF_THRESHOLD) {
+      caps.push({ key: f.key, cap: f.score + PERF_MARGIN, reason: f.note ?? `${f.label} is the weak point.` });
+    }
+    if (f.score < 55 && f.note) warnings.push(f.note);
+  }
+
+  let score = weighted;
+  let limitedBy: FactorKey | null = null;
+  let limitReason: string | null = null;
+  for (const cap of caps) {
+    if (cap.cap < score) {
+      score = cap.cap;
+      limitedBy = cap.key;
+      limitReason = cap.reason;
+    }
+  }
+
+  const notes = factors
+    .filter((f) => f.note && f.score >= 55)
+    .map((f) => f.note as string);
+
+  return {
+    id: `${primer?.id ?? 'none'}__${finish.id}`,
+    finish,
+    primer,
+    score: clamp(Math.round(score), 0, 100),
+    weightedScore: round1(weighted),
+    limitedBy,
+    limitReason,
+    factors,
+    notes: [...new Set(notes)],
+    warnings: [...new Set(warnings)],
+  };
+}

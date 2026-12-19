@@ -1,0 +1,109 @@
+# Paint Compatibility Advisor
+
+Internal tool that answers **"what should I use?"** for a painting job: which primer + finish system to
+use on which substrate, over which existing paint, in which climate and conditions, with a
+**hold score (%)** you can trace back to its causes.
+
+> *Cedar siding, full sun, Montréal. Best system: tannin-blocking acrylic primer → premium 100 % acrylic, **97 %**.*
+> *Best at or under $50/gal: contractor acrylic, holds **7 pts less** (90 % vs 97 %), mainly due to
+> **sun exposure (UV resistance)**, and costs $35/gal less.*
+
+## Why the % comes from an engine, not from the AI
+
+An AI model asked "how well will this paint hold?" will produce a confident number that it has
+no way of backing up. On real jobs that means callbacks and warranty claims. So the app is split:
+
+| Layer | What it does | Where |
+|---|---|---|
+| **Knowledge base** | Products (from datasheets) + compatibility rules (coating × substrate, new coat × old coat) | Products & Rules pages, SQLite |
+| **Scoring engine** | Deterministic, explainable hold score per system, budget comparisons, prep checklist | `src/lib/engine/` (unit-tested) |
+| **AI (OpenRouter)** | Reads datasheet PDFs into product records, turns a job description (FR/EN) into form fields, explains results, answers questions from your datasheets with sources | `src/lib/ai/` |
+
+The AI never changes a score. If the numbers are wrong, fix the rule or the product rating, and every future recommendation improves.
+
+## Pages
+
+- **Advisor**: describe the job (or fill the form). You get the best system, the best one under your budget, the best value, the reason for each score gap, a prep checklist, the full ranking and an AI explanation in English or French.
+- **Products & datasheets**: upload a TDS PDF (or paste a link). The AI pre-fills the product form and shows where each value came from, then you review and save. The text is indexed for search.
+- **Compatibility rules**: the heat-map matrices the engine uses. Click a cell to change a score or add a note from your own field experience.
+- **Ask**: free questions ("which of our primers block tannins?") answered from your catalogue, datasheet passages and rules, with sources.
+
+The app ships with **fictional "Sample Co." demo products** so it works on day one. Remove them from the Products page once your real products are in.
+
+## Quick start
+
+```bash
+npm install
+```
+
+```bash
+cp .env.example .env
+```
+
+```bash
+npm run dev
+```
+
+Open http://localhost:3000. The SQLite database (`data/app.db`) is created, migrated and seeded automatically.
+
+To turn on the AI features, put an [OpenRouter key](https://openrouter.ai/keys) in `.env`:
+
+```
+OPENROUTER_API_KEY=sk-or-...
+OPENROUTER_MODEL=anthropic/claude-sonnet-5.5   # any model slug from openrouter.ai/models
+```
+
+Without a key, everything except the AI buttons works.
+
+## How the hold score works
+
+For each finish in the catalogue the engine tries every primer (and no primer), keeps the best combination, and scores it on:
+
+- **Gating factors**: adhesion of the first coat (to the substrate or the old paint, including glossy/chalking/peeling penalties and product features like *tannin blocking* or *bonding*), primer ↔ finish compatibility, application temperature vs the datasheet minimum, and heat build-up on vinyl. If one of these is weak, the whole score is capped near it, because a system is only as strong as its weakest link.
+- **Performance factors**: what the job needs (1–5, derived from substrate movement, the climate's temperature swing, sun, moisture, traffic, humidity) vs the product's 1–5 ratings (flexibility, UV, moisture, abrasion, mildew, breathability). Each level short costs about 22 points on that factor, and factors weigh more when the job demands more.
+
+Budget comparisons attribute the score gap to the factors that cause it, which gives sentences like *"mainly due to sun exposure"*. All weights and thresholds are at the top of `src/lib/engine/score.ts`.
+
+**What the score is not:** a lab adhesion test (ASTM D3359 / D4541) or a manufacturer warranty. It is a consistent, tunable estimate built from your rules and the datasheets.
+
+## Deploying
+
+The app is a standard Next.js server with a SQLite file, so a small VPS, Railway, Fly.io or a computer at the office all work.
+
+```bash
+docker compose up -d --build
+```
+
+- **Set `APP_PASSWORD`** before exposing it to the internet (the browser asks for it; any username works).
+- Data (database + uploaded PDFs) lives in the `paint-data` volume / `data/` folder. **Back it up.**
+- For serverless hosts (Vercel), use a hosted libSQL database (`DATABASE_URL=libsql://…` + `DATABASE_AUTH_TOKEN`, e.g. Turso) and note that uploaded PDFs need persistent storage.
+
+**Privacy:** when AI is on, job descriptions, datasheet text and questions are sent to OpenRouter and the model provider it routes to.
+
+## Development
+
+```bash
+npm test
+```
+
+```bash
+npm run typecheck
+```
+
+After changing `src/lib/db/schema.ts`, create a migration with `npm run db:generate` (migrations run automatically on start).
+
+```
+src/lib/domain/   vocabulary, catalogue (substrates, chemistries, climates), default rules, demo products
+src/lib/engine/   scoring + ranking + prep checklist (pure functions, tested)
+src/lib/db/       Drizzle schema, queries, seeding
+src/lib/ai/       OpenRouter client and the four AI tasks
+src/lib/search/   chunking + BM25 search over datasheets
+src/app/          pages and API routes
+```
+
+## Ideas for next steps
+
+- **Job outcome tracking**: log what was applied where and how it held after 1–3 years, then use it to calibrate the rules.
+- French UI (the AI already answers in French).
+- Coverage and quantity estimates per job (surface area → gallons → cost).
+- Supplier price lists import (CSV) and per-user accounts.

@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_CRITERIA, mergeCriteria } from '../domain/criteria';
+import { SAMPLE_PRODUCTS } from '../domain/sample-products';
+import type { JobCriteria, Product } from '../domain/types';
+import { explainDelta, recommend } from './recommend';
+import { computeRequirements, evaluateSystem } from './score';
+
+const byId = (id: string): Product => {
+  const p = SAMPLE_PRODUCTS.find((x) => x.id === id);
+  if (!p) throw new Error(id);
+  return p;
+};
+const job = (patch: Partial<JobCriteria>): JobCriteria => ({ ...DEFAULT_CRITERIA, ...patch });
+const INTERIOR = { presetId: 'interior', minTempC: 15, maxTempC: 28, freezeThaw: false, humidity: 'moderate' as const };
+
+describe('requirements', () => {
+  it('vinyl siding in a Québec climate needs maximum flexibility', () => {
+    const r = computeRequirements(job({ substrate: 'vinyl_siding' }));
+    expect(r.flexibility).toBe(5);
+    expect(r.uv).toBe(4.5);
+  });
+
+  it('interior jobs have no UV requirement', () => {
+    const r = computeRequirements(job({ location: 'interior', substrate: 'drywall', climate: INTERIOR }));
+    expect(r.uv).toBeNull();
+    expect(r.breathability).toBeNull();
+  });
+});
+
+describe('known failure modes', () => {
+  it('alkyd on galvanized is flagged as incompatible and capped', () => {
+    const s = evaluateSystem(job({ substrate: 'galvanized' }), byId('sample-alkyd-enamel'), null);
+    const adhesion = s.factors.find((f) => f.key === 'adhesion')!;
+    expect(adhesion.score).toBeLessThan(30);
+    expect(s.score).toBeLessThanOrEqual(adhesion.score + 10);
+    expect(s.limitedBy).toBe('adhesion');
+  });
+
+  it('a "rust-inhibitive" alkyd primer is not rescued on zinc', () => {
+    const s = evaluateSystem(job({ substrate: 'galvanized' }), byId('sample-ext-standard-acrylic'), byId('sample-rust-primer'));
+    expect(s.factors.find((f) => f.key === 'adhesion')!.score).toBeLessThan(30);
+  });
+
+  it('galvanized → a DTM system wins', () => {
+    const r = recommend(job({ substrate: 'galvanized', sun: 'partial' }), SAMPLE_PRODUCTS);
+    const first = r.best!.primer ?? r.best!.finish;
+    expect(first.chemistry).toBe('dtm_acrylic');
+  });
+
+  it('cedar → first coat blocks tannins (or is a penetrating stain)', () => {
+    const r = recommend(job({ substrate: 'wood_cedar' }), SAMPLE_PRODUCTS);
+    const first = r.best!.primer ?? r.best!.finish;
+    const blocks = first.features.includes('tannin_blocking') || ['alkyd', 'oil_stain'].includes(first.chemistry);
+    expect(blocks).toBe(true);
+  });
+
+  it('latex straight onto cedar scores lower than with a tannin-blocking primer', () => {
+    const c = job({ substrate: 'wood_cedar' });
+    const bare = evaluateSystem(c, byId('sample-ext-standard-acrylic'), null);
+    const primed = evaluateSystem(c, byId('sample-ext-standard-acrylic'), byId('sample-acrylic-tannin-primer'));
+    expect(primed.score).toBeGreaterThan(bare.score);
+  });
+
+  it('melamine cabinets require a bonding primer', () => {
+    const r = recommend(job({ location: 'interior', substrate: 'laminate', traffic: 'high', climate: INTERIOR }), SAMPLE_PRODUCTS);
+    expect(r.best!.primer).not.toBeNull();
+    const p = r.best!.primer!;
+    expect(p.features.includes('bonding') || p.chemistry === 'bonding_acrylic' || p.chemistry === 'shellac').toBe(true);
+  });
+
+  it('deck → penetrating stain beats film-forming paint', () => {
+    const r = recommend(job({ substrate: 'wood_deck', traffic: 'high' }), SAMPLE_PRODUCTS);
+    expect(r.best!.finish.chemistry).toBe('oil_stain');
+  });
+
+  it('brick in freeze-thaw: elastomeric loses on breathability', () => {
+    const c = job({ substrate: 'brick' });
+    const elasto = evaluateSystem(c, byId('sample-elastomeric'), null);
+    const silicate = evaluateSystem(c, byId('sample-silicate'), null);
+    expect(elasto.factors.find((f) => f.key === 'breathability')!.score).toBeLessThan(70);
+    expect(silicate.score).toBeGreaterThan(elasto.score);
+  });
+
+  it('dark colour on vinyl without a vinyl-safe formula is capped hard', () => {
+    const s = evaluateSystem(job({ substrate: 'vinyl_siding', darkColor: true }), byId('sample-ext-standard-acrylic'), null);
+    expect(s.limitedBy).toBe('heat');
+    expect(s.score).toBeLessThan(50);
+  });
+
+  it('glossy old oil paint: bonding primer beats direct latex', () => {
+    const c = job({ substrate: 'wood_softwood', existingCoating: 'alkyd', condition: 'glossy' });
+    const direct = evaluateSystem(c, byId('sample-ext-standard-acrylic'), null);
+    const bonded = evaluateSystem(c, byId('sample-ext-standard-acrylic'), byId('sample-bonding-primer'));
+    expect(bonded.score - direct.score).toBeGreaterThan(10);
+  });
+
+  it('peeling paint caps every system', () => {
+    const r = recommend(job({ existingCoating: 'acrylic_latex', condition: 'peeling' }), SAMPLE_PRODUCTS);
+    for (const s of r.systems) expect(s.score).toBeLessThanOrEqual(80);
+  });
+});
+
+describe('application temperature', () => {
+  it('below the datasheet minimum the system is capped', () => {
+    const c = job({ substrate: 'fiber_cement', applicationTempC: 5 });
+    const s = evaluateSystem(c, byId('sample-ext-economy-latex'), null); // min 10 °C
+    expect(s.factors.find((f) => f.key === 'application')!.score).toBe(20);
+    expect(s.score).toBeLessThanOrEqual(30);
+    const lowTemp = evaluateSystem(c, byId('sample-ext-premium-acrylic'), null); // min 2 °C
+    expect(lowTemp.factors.find((f) => f.key === 'application')!.score).toBe(100);
+  });
+});
+
+describe('budget and explanations', () => {
+  it('finds the best system under budget and explains the gap with sun exposure', () => {
+    const r = recommend(job({ substrate: 'fiber_cement', sun: 'full', budgetMaxPerGallon: 50 }), SAMPLE_PRODUCTS);
+    expect(r.best!.finish.pricePerGallon!).toBeGreaterThan(50);
+    expect(r.budgetPick).not.toBeNull();
+    expect(r.budgetPick!.system.finish.pricePerGallon!).toBeLessThanOrEqual(50);
+    const d = r.budgetPick!.delta!;
+    expect(d.scoreDiff).toBeGreaterThan(0);
+    expect(d.drivers[0].key).toBe('uv');
+    expect(d.sentence).toMatch(/Holds \d+ pts less .*sun exposure/);
+  });
+
+  it('in the shade the UV gap mostly disappears', () => {
+    const sunny = recommend(job({ substrate: 'fiber_cement', sun: 'full', budgetMaxPerGallon: 50 }), SAMPLE_PRODUCTS);
+    const shade = recommend(job({ substrate: 'fiber_cement', sun: 'shade', budgetMaxPerGallon: 50 }), SAMPLE_PRODUCTS);
+    const gap = (r: typeof sunny) => (r.budgetPick?.delta?.scoreDiff ?? 0);
+    expect(gap(shade)).toBeLessThan(gap(sunny));
+  });
+
+  it('budget pick is the best system itself when it already fits', () => {
+    const r = recommend(job({ substrate: 'fiber_cement', budgetMaxPerGallon: 500 }), SAMPLE_PRODUCTS);
+    expect(r.budgetPick!.system.id).toBe(r.best!.id);
+    expect(r.budgetPick!.delta).toBeNull();
+  });
+
+  it('explainDelta reports the price difference', () => {
+    const c = job({ substrate: 'fiber_cement' });
+    const a = evaluateSystem(c, byId('sample-ext-premium-acrylic'), null);
+    const b = evaluateSystem(c, byId('sample-ext-contractor-acrylic'), null);
+    const d = explainDelta(a, b);
+    expect(d.priceDiff).toBe(35);
+    expect(d.sentence).toContain('$35/gal less');
+  });
+});
+
+describe('filtering', () => {
+  it('interior job never recommends exterior-only products', () => {
+    const r = recommend(job({ location: 'interior', substrate: 'drywall', climate: INTERIOR }), SAMPLE_PRODUCTS);
+    for (const s of r.systems) {
+      expect(s.finish.interior).toBe(true);
+      if (s.primer) expect(s.primer.interior).toBe(true);
+    }
+    expect(r.excluded.some((e) => e.reason === 'Exterior-only product')).toBe(true);
+  });
+
+  it('sheen preference filters finishes', () => {
+    const r = recommend(job({ substrate: 'fiber_cement', sheen: 'gloss' }), SAMPLE_PRODUCTS);
+    for (const s of r.systems) expect(s.finish.sheens).toContain('gloss');
+  });
+});
+
+describe('mergeCriteria', () => {
+  it('keeps valid fields, rejects invalid ones and applies climate presets', () => {
+    const { criteria, rejected } = mergeCriteria(DEFAULT_CRITERIA, {
+      substrate: 'vinyl_siding',
+      sun: 'blazing',
+      budgetMaxPerGallon: 55,
+      climate: { presetId: 'prairies' },
+    });
+    expect(criteria.substrate).toBe('vinyl_siding');
+    expect(criteria.sun).toBe(DEFAULT_CRITERIA.sun);
+    expect(criteria.budgetMaxPerGallon).toBe(55);
+    expect(criteria.climate.minTempC).toBe(-40);
+    expect(rejected).toContain('sun');
+  });
+});
+
+describe('regressions', () => {
+  it('peeling old oil paint on cedar: a metal-only primer is not chosen', () => {
+    const r = recommend(
+      job({ existingCoating: 'alkyd', condition: 'peeling', darkColor: true, applicationTempC: 8, budgetMaxPerGallon: 55, sheen: 'satin' }),
+      SAMPLE_PRODUCTS,
+    );
+    for (const s of [r.best!, r.budgetPick!.system]) {
+      const first = s.primer ?? s.finish;
+      expect(first.approvedSubstrates.length === 0 || first.approvedSubstrates.includes('wood_cedar')).toBe(true);
+    }
+  });
+
+  it('when scores are capped to the same value, the better underlying system ranks first', () => {
+    const r = recommend(job({ existingCoating: 'acrylic_latex', condition: 'peeling' }), SAMPLE_PRODUCTS);
+    for (let i = 1; i < r.systems.length; i++) {
+      const [a, b] = [r.systems[i - 1], r.systems[i]];
+      if (a.score === b.score) expect(a.weightedScore).toBeGreaterThanOrEqual(b.weightedScore);
+    }
+  });
+});

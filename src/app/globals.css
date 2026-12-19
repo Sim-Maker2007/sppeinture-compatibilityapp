@@ -1,0 +1,81 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-brand-50: #eef6f8;
+  --color-brand-100: #d5e9ee;
+  --color-brand-200: #a9d2dc;
+  --color-brand-500: #23798c;
+  --color-brand-600: #1b6475;
+  --color-brand-700: #154f5d;
+  --color-brand-900: #0d2f37;
+}
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  @apply bg-slate-50 text-slate-800 antialiased;
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-slate-200 bg-white shadow-sm;
+  }
+  .label {
+    @apply mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500;
+  }
+  .input {
+    @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 shadow-xs outline-none transition placeholder:text-slate-400 focus:border-brand-500 focus:ring-2 focus:ring-brand-100 disabled:bg-slate-100;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply border-brand-600 bg-brand-600 text-white hover:bg-brand-700;
+  }
+  .btn-danger {
+    @apply border-red-200 bg-white text-red-700 hover:bg-red-50;
+  }
+  .chip {
+    @apply inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-slate-400;
+  }
+  .chip-on {
+    @apply border-brand-500 bg-brand-50 text-brand-700;
+  }
+}
+
+/* Minimal markdown styling for AI answers */
+.md {
+  @apply text-sm leading-relaxed text-slate-700;
+}
+.md h1,
+.md h2,
+.md h3 {
+  @apply mt-4 mb-1.5 font-semibold text-slate-900;
+}
+.md p {
+  @apply my-2;
+}
+.md ul {
+  @apply my-2 list-disc pl-5;
+}
+.md ol {
+  @apply my-2 list-decimal pl-5;
+}
+.md li {
+  @apply my-0.5;
+}
+.md strong {
+  @apply font-semibold text-slate-900;
+}
+.md code {
+  @apply rounded bg-slate-100 px-1 py-0.5 text-xs;
+}
+.md table {
+  @apply my-2 w-full border-collapse text-xs;
+}
+.md th,
+.md td {
+  @apply border border-slate-200 px-2 py-1 text-left;
+}

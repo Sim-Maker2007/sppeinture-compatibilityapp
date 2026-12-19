@@ -1,0 +1,281 @@
+import { randomUUID } from 'node:crypto';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { DEFAULT_EXISTING_RULES, DEFAULT_SUBSTRATE_RULES } from '../domain/rules-seed';
+import type { ProductInput } from '../domain/product-schema';
+import type { Chemistry, ExistingRuleTarget, Product, Substrate } from '../domain/types';
+import { CHEMISTRIES, EXISTING_RULE_TARGETS, SUBSTRATES } from '../domain/types';
+import type { RuleSet } from '../engine/score';
+import { chunkText } from '../search/text';
+import { getDb } from './client';
+import { compatRules, datasheetChunks, products, type ProductRow } from './schema';
+import { insertSampleProducts } from './seed';
+
+export interface ProductDetail extends Product {
+  datasheetFile: string | null;
+  datasheetText: string | null;
+  updatedAt: Date;
+}
+
+function rowToProduct(r: ProductRow): Product {
+  return {
+    id: r.id,
+    brand: r.brand,
+    name: r.name,
+    productLine: r.productLine,
+    code: r.code,
+    category: r.category,
+    chemistry: r.chemistry,
+    interior: r.interior,
+    exterior: r.exterior,
+    sheens: r.sheens ?? [],
+    pricePerGallon: r.pricePerGallon,
+    coverageSqftPerGal: r.coverageSqftPerGal,
+    volumeSolidsPct: r.volumeSolidsPct,
+    vocGL: r.vocGL,
+    minAppTempC: r.minAppTempC,
+    maxAppTempC: r.maxAppTempC,
+    recoatHours: r.recoatHours,
+    features: r.features ?? [],
+    ratings: r.ratings ?? {},
+    approvedSubstrates: r.approvedSubstrates ?? [],
+    notes: r.notes,
+    datasheetUrl: r.datasheetUrl,
+    isSample: r.isSample,
+    active: r.active,
+  };
+}
+
+const lightColumns = {
+  id: products.id,
+  brand: products.brand,
+  name: products.name,
+  productLine: products.productLine,
+  code: products.code,
+  category: products.category,
+  chemistry: products.chemistry,
+  interior: products.interior,
+  exterior: products.exterior,
+  sheens: products.sheens,
+  pricePerGallon: products.pricePerGallon,
+  coverageSqftPerGal: products.coverageSqftPerGal,
+  volumeSolidsPct: products.volumeSolidsPct,
+  vocGL: products.vocGL,
+  minAppTempC: products.minAppTempC,
+  maxAppTempC: products.maxAppTempC,
+  recoatHours: products.recoatHours,
+  features: products.features,
+  ratings: products.ratings,
+  approvedSubstrates: products.approvedSubstrates,
+  notes: products.notes,
+  datasheetUrl: products.datasheetUrl,
+  datasheetFile: products.datasheetFile,
+  isSample: products.isSample,
+  active: products.active,
+};
+
+export interface ProductListItem extends Product {
+  hasDatasheet: boolean;
+}
+
+/** All products (without the heavy datasheet text). */
+export async function listProducts(): Promise<ProductListItem[]> {
+  const db = await getDb();
+  const rows = await db
+    .select(lightColumns)
+    .from(products)
+    .orderBy(asc(products.isSample), asc(products.brand), asc(products.name));
+  return rows.map((r) => ({
+    ...rowToProduct({ ...r, datasheetText: null, createdAt: new Date(0), updatedAt: new Date(0) }),
+    hasDatasheet: !!r.datasheetFile,
+  }));
+}
+
+export async function getProduct(id: string): Promise<ProductDetail | null> {
+  const db = await getDb();
+  const rows = await db.select().from(products).where(eq(products.id, id));
+  const r = rows[0];
+  if (!r) return null;
+  return { ...rowToProduct(r), datasheetFile: r.datasheetFile, datasheetText: r.datasheetText, updatedAt: r.updatedAt };
+}
+
+export async function getProductsByIds(ids: string[]): Promise<Product[]> {
+  if (ids.length === 0) return [];
+  const db = await getDb();
+  const rows = await db.select(lightColumns).from(products).where(inArray(products.id, ids));
+  return rows.map((r) => rowToProduct({ ...r, datasheetText: null, createdAt: new Date(0), updatedAt: new Date(0) }));
+}
+
+export interface DatasheetPayload {
+  text: string | null;
+  file: string | null;
+}
+
+async function replaceChunks(productId: string, text: string | null) {
+  const db = await getDb();
+  await db.delete(datasheetChunks).where(eq(datasheetChunks.productId, productId));
+  if (!text) return;
+  const parts = chunkText(text);
+  for (let i = 0; i < parts.length; i += 50) {
+    await db.insert(datasheetChunks).values(parts.slice(i, i + 50).map((t, j) => ({ productId, idx: i + j, text: t })));
+  }
+}
+
+export async function createProduct(input: ProductInput, datasheet?: DatasheetPayload): Promise<string> {
+  const db = await getDb();
+  const id = randomUUID();
+  const now = new Date();
+  await db.insert(products).values({
+    ...input,
+    id,
+    isSample: false,
+    datasheetText: datasheet?.text ?? null,
+    datasheetFile: datasheet?.file ?? null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await replaceChunks(id, datasheet?.text ?? null);
+  return id;
+}
+
+export async function updateProduct(id: string, input: ProductInput, datasheet?: DatasheetPayload): Promise<boolean> {
+  const db = await getDb();
+  const set: Partial<typeof products.$inferInsert> = { ...input, updatedAt: new Date() };
+  if (datasheet) {
+    set.datasheetText = datasheet.text;
+    if (datasheet.file) set.datasheetFile = datasheet.file;
+  }
+  const res = await db.update(products).set(set).where(eq(products.id, id)).returning({ id: products.id });
+  if (res.length === 0) return false;
+  if (datasheet) await replaceChunks(id, datasheet.text);
+  return true;
+}
+
+export async function deleteProduct(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete(datasheetChunks).where(eq(datasheetChunks.productId, id));
+  await db.delete(products).where(eq(products.id, id));
+}
+
+export async function deleteSampleProducts(): Promise<number> {
+  const db = await getDb();
+  const ids = (await db.select({ id: products.id }).from(products).where(eq(products.isSample, true))).map((r) => r.id);
+  if (ids.length) {
+    await db.delete(datasheetChunks).where(inArray(datasheetChunks.productId, ids));
+    await db.delete(products).where(inArray(products.id, ids));
+  }
+  return ids.length;
+}
+
+export async function restoreSampleProducts(): Promise<void> {
+  await insertSampleProducts(await getDb());
+}
+
+// ---------------------------------------------------------------------------
+// Compatibility rules
+// ---------------------------------------------------------------------------
+
+export interface RuleRow {
+  kind: 'substrate' | 'existing';
+  target: string;
+  chemistry: Chemistry;
+  score: number;
+  note: string | null;
+  isCustom: boolean;
+  defaultScore: number;
+  defaultNote: string | null;
+}
+
+function defaultCell(kind: 'substrate' | 'existing', target: string, chemistry: Chemistry) {
+  return kind === 'substrate'
+    ? DEFAULT_SUBSTRATE_RULES[target as Substrate]?.[chemistry]
+    : DEFAULT_EXISTING_RULES[target as ExistingRuleTarget]?.[chemistry];
+}
+
+export async function listRules(): Promise<RuleRow[]> {
+  const db = await getDb();
+  const rows = await db.select().from(compatRules);
+  return rows
+    .filter((r) => defaultCell(r.kind, r.target, r.chemistry))
+    .map((r) => {
+      const d = defaultCell(r.kind, r.target, r.chemistry)!;
+      return { ...r, defaultScore: d.score, defaultNote: d.note };
+    });
+}
+
+/** The rule set the engine uses: database values over built-in defaults. */
+export async function loadRuleSet(): Promise<RuleSet> {
+  const substrate = structuredClone(DEFAULT_SUBSTRATE_RULES);
+  const existing = structuredClone(DEFAULT_EXISTING_RULES);
+  const db = await getDb();
+  const rows = await db.select().from(compatRules);
+  for (const r of rows) {
+    if (!(CHEMISTRIES as readonly string[]).includes(r.chemistry)) continue;
+    const cell = { score: r.score, note: r.note, custom: r.isCustom };
+    if (r.kind === 'substrate' && (SUBSTRATES as readonly string[]).includes(r.target)) {
+      substrate[r.target as Substrate][r.chemistry] = cell;
+    } else if (r.kind === 'existing' && (EXISTING_RULE_TARGETS as readonly string[]).includes(r.target)) {
+      existing[r.target as ExistingRuleTarget][r.chemistry] = cell;
+    }
+  }
+  return { substrate, existing };
+}
+
+export async function updateRule(
+  kind: 'substrate' | 'existing',
+  target: string,
+  chemistry: Chemistry,
+  score: number,
+  note: string | null,
+): Promise<void> {
+  const db = await getDb();
+  await db
+    .insert(compatRules)
+    .values({ kind, target, chemistry, score, note, isCustom: true, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: [compatRules.kind, compatRules.target, compatRules.chemistry],
+      set: { score, note, isCustom: true, updatedAt: new Date() },
+    });
+}
+
+export async function resetRule(kind: 'substrate' | 'existing', target: string, chemistry: Chemistry): Promise<void> {
+  const d = defaultCell(kind, target, chemistry);
+  if (!d) return;
+  const db = await getDb();
+  await db
+    .update(compatRules)
+    .set({ score: d.score, note: d.note, isCustom: false, updatedAt: new Date() })
+    .where(and(eq(compatRules.kind, kind), eq(compatRules.target, target), eq(compatRules.chemistry, chemistry)));
+}
+
+// ---------------------------------------------------------------------------
+// Datasheet search corpus
+// ---------------------------------------------------------------------------
+
+export interface Passage {
+  id: number;
+  productId: string;
+  productName: string;
+  text: string;
+}
+
+export async function listPassages(productIds?: string[]): Promise<Passage[]> {
+  const db = await getDb();
+  const q = db
+    .select({
+      id: datasheetChunks.id,
+      productId: datasheetChunks.productId,
+      text: datasheetChunks.text,
+      brand: products.brand,
+      name: products.name,
+    })
+    .from(datasheetChunks)
+    .innerJoin(products, eq(products.id, datasheetChunks.productId));
+  const rows = productIds ? await q.where(inArray(datasheetChunks.productId, productIds)) : await q;
+  return rows.map((r) => ({ id: r.id, productId: r.productId, productName: `${r.brand} ${r.name}`, text: r.text }));
+}
+
+export async function countPassages(): Promise<number> {
+  const db = await getDb();
+  const rows = await db.select({ n: sql<number>`count(*)` }).from(datasheetChunks);
+  return Number(rows[0]?.n ?? 0);
+}

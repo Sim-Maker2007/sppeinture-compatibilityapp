@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    env_file: .env
+    environment:
+      DATABASE_URL: file:/app/data/app.db
+      UPLOAD_DIR: /app/data/uploads
+    volumes:
+      - paint-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  paint-data:
