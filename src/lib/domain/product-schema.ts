@@ -130,3 +130,55 @@ export function sanitizeProductDraft(raw: unknown): { input: ProductInput; rejec
   }
   return { input: out, rejected };
 }
+
+/** Fill only the empty fields of `current` from `draft` (e.g. AI reading of a datasheet). */
+export function fillEmptyFields(
+  current: ProductInput,
+  draft: ProductInput,
+  opts: { identity?: boolean } = {},
+): { input: ProductInput; filled: string[] } {
+  const out: ProductInput = { ...current, ratings: { ...current.ratings } };
+  const filled: string[] = [];
+  // identity: also take category, chemistry and interior/exterior from the draft
+  // (used for inactive products whose import lacked them; they stay inactive until reviewed).
+  if (opts.identity) {
+    for (const key of ['category', 'chemistry', 'interior', 'exterior'] as const) {
+      if (draft[key] !== current[key]) {
+        (out as Record<string, unknown>)[key] = draft[key];
+        filled.push(key);
+      }
+    }
+    if (!out.interior && !out.exterior) {
+      out.interior = current.interior;
+      out.exterior = current.exterior;
+    }
+  }
+  const empty = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
+  const fillable: (keyof ProductInput)[] = [
+    'productLine',
+    'code',
+    'sheens',
+    'coverageSqftPerGal',
+    'volumeSolidsPct',
+    'vocGL',
+    'minAppTempC',
+    'maxAppTempC',
+    'recoatHours',
+    'features',
+    'approvedSubstrates',
+    'notes',
+  ];
+  for (const key of fillable) {
+    if (empty(out[key]) && !empty(draft[key])) {
+      (out as Record<string, unknown>)[key] = draft[key];
+      filled.push(key);
+    }
+  }
+  for (const k of RATING_KEYS) {
+    if (out.ratings[k] === undefined && draft.ratings[k] !== undefined) {
+      out.ratings[k] = draft.ratings[k];
+      filled.push(`ratings.${k}`);
+    }
+  }
+  return { input: out, filled };
+}

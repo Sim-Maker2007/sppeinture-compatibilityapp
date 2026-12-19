@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { DEFAULT_EXISTING_RULES, DEFAULT_SUBSTRATE_RULES } from '../domain/rules-seed';
-import type { ProductInput } from '../domain/product-schema';
+import { EMPTY_PRODUCT_INPUT, productInputSchema, productToInput, type ProductInput } from '../domain/product-schema';
+import type { PlannedRow } from '../import/products-csv';
 import type { Chemistry, ExistingRuleTarget, Product, Substrate } from '../domain/types';
 import { CHEMISTRIES, EXISTING_RULE_TARGETS, SUBSTRATES } from '../domain/types';
 import type { RuleSet } from '../engine/score';
@@ -81,12 +82,12 @@ export interface ProductListItem extends Product {
 export async function listProducts(): Promise<ProductListItem[]> {
   const db = await getDb();
   const rows = await db
-    .select(lightColumns)
+    .select({ ...lightColumns, hasText: sql<number>`(${products.datasheetText} is not null and ${products.datasheetText} != '')` })
     .from(products)
     .orderBy(asc(products.isSample), asc(products.brand), asc(products.name));
-  return rows.map((r) => ({
+  return rows.map(({ hasText, ...r }) => ({
     ...rowToProduct({ ...r, datasheetText: null, createdAt: new Date(0), updatedAt: new Date(0) }),
-    hasDatasheet: !!r.datasheetFile,
+    hasDatasheet: !!hasText,
   }));
 }
 
@@ -278,4 +279,79 @@ export async function countPassages(): Promise<number> {
   const db = await getDb();
   const rows = await db.select({ n: sql<number>`count(*)` }).from(datasheetChunks);
   return Number(rows[0]?.n ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// CSV import and datasheet links
+// ---------------------------------------------------------------------------
+
+export async function listImportKeys() {
+  return (await listProducts()).map((p) => ({ id: p.id, brand: p.brand, name: p.name, code: p.code, input: productToInput(p) }));
+}
+
+export interface ImportSummary {
+  created: number;
+  updated: number;
+  unchanged: number;
+  inactive: number;
+  skipped: number;
+  failed: { line: number; error: string }[];
+}
+
+export async function applyImport(plan: PlannedRow[]): Promise<ImportSummary> {
+  const summary: ImportSummary = { created: 0, updated: 0, unchanged: 0, inactive: 0, skipped: 0, failed: [] };
+  for (const row of plan) {
+    try {
+      if (row.action === 'skip') {
+        summary.skipped++;
+      } else if (row.action === 'create') {
+        const input: ProductInput = { ...EMPTY_PRODUCT_INPUT, ...row.fields, ratings: { ...row.fields.ratings } };
+        if (row.needsReview.length) input.active = false;
+        if (!input.interior && !input.exterior) input.exterior = true;
+        await createProduct(productInputSchema.parse(input));
+        summary.created++;
+        if (!input.active) summary.inactive++;
+      } else if (row.targetId) {
+        if (row.changes.length === 0) {
+          summary.unchanged++;
+          continue;
+        }
+        const current = await getProduct(row.targetId);
+        if (!current) throw new Error('Product no longer exists.');
+        const base = productToInput(current);
+        const merged: ProductInput = { ...base, ...row.fields, ratings: { ...base.ratings, ...row.fields.ratings } };
+        if (!merged.interior && !merged.exterior) {
+          merged.interior = base.interior;
+          merged.exterior = base.exterior;
+        }
+        await updateProduct(row.targetId, productInputSchema.parse(merged));
+        summary.updated++;
+      }
+    } catch (e) {
+      summary.failed.push({ line: row.line, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return summary;
+}
+
+/** Attach fetched datasheet content to a product (replaces its search passages). */
+export async function setDatasheet(id: string, file: string | null, text: string | null): Promise<void> {
+  const db = await getDb();
+  await db
+    .update(products)
+    .set({ datasheetFile: file, datasheetText: text, updatedAt: new Date() })
+    .where(eq(products.id, id));
+  await replaceChunks(id, text);
+}
+
+/** Products with a datasheet link but no stored datasheet text yet. */
+export async function listDatasheetQueue(): Promise<{ id: string; name: string; url: string }[]> {
+  const db = await getDb();
+  const rows = await db
+    .select({ id: products.id, brand: products.brand, name: products.name, url: products.datasheetUrl, text: products.datasheetText })
+    .from(products)
+    .orderBy(asc(products.brand), asc(products.name));
+  return rows
+    .filter((r) => r.url && !r.text)
+    .map((r) => ({ id: r.id, name: `${r.brand} ${r.name}`, url: r.url as string }));
 }

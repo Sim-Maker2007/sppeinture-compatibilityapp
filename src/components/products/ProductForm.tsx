@@ -26,7 +26,7 @@ const RATING_LABEL: Record<RatingKey, string> = {
 const RATING_OPTIONS = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
 
 interface ExtractResult {
-  file: string;
+  file: string | null;
   sourceUrl: string | null;
   pages: number;
   text: string;

@@ -16,6 +16,8 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
   const [error, setError] = useState<string | null>(null);
 
   const samples = products.filter((p) => p.isSample).length;
+  const linkOnly = products.filter((p) => p.datasheetUrl && !p.hasDatasheet).length;
+  const inactive = products.filter((p) => !p.active).length;
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return products.filter((p) => {
@@ -50,9 +52,17 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
             {products.length} products. Upload a datasheet PDF to add a product: the AI reads it and you review the values.
           </p>
         </div>
-        <Link href="/products/new" className="btn btn-primary ml-auto">
-          + Add product / datasheet
-        </Link>
+        <div className="ml-auto flex flex-wrap gap-2">
+          <a href="/api/products/export" className="btn">
+            Export CSV
+          </a>
+          <Link href="/products/import" className="btn">
+            Import CSV
+          </Link>
+          <Link href="/products/new" className="btn btn-primary">
+            + Add product / datasheet
+          </Link>
+        </div>
       </div>
 
       {samples > 0 ? (
@@ -80,6 +90,24 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
         )
       )}
       {error && <Alert tone="error">{error}</Alert>}
+      {linkOnly > 0 && (
+        <Alert tone="info">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
+              {linkOnly} product{linkOnly === 1 ? ' has' : 's have'} a datasheet link but no stored datasheet yet (needed for search and AI answers).
+            </span>
+            <Link href="/products/import#datasheets" className="btn ml-auto py-1">
+              Download datasheets
+            </Link>
+          </div>
+        </Alert>
+      )}
+      {inactive > 0 && (
+        <Alert>
+          {inactive} product{inactive === 1 ? ' is' : 's are'} inactive (not used by the advisor), often because the chemistry or
+          interior/exterior use was missing at import. Open them to complete and activate.
+        </Alert>
+      )}
 
       <div className="flex flex-wrap gap-2">
         <input className="input max-w-xs" placeholder="Search brand, name, chemistry…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -128,7 +156,13 @@ export function ProductsTable({ products }: { products: ProductListItem[] }) {
                 <td className="px-2 py-2.5 text-slate-700">{p.pricePerGallon !== null ? `$${p.pricePerGallon}` : <span className="text-slate-300">–</span>}</td>
                 <td className="px-2 py-2.5 text-slate-700">{p.minAppTempC ?? <span className="text-slate-300">–</span>}</td>
                 <td className="px-4 py-2.5 text-xs">
-                  {p.hasDatasheet ? <span className="text-emerald-700">PDF on file</span> : <span className="text-slate-300">none</span>}
+                  {p.hasDatasheet ? (
+                    <span className="text-emerald-700">stored</span>
+                  ) : p.datasheetUrl ? (
+                    <span className="text-amber-700">link only</span>
+                  ) : (
+                    <span className="text-slate-300">none</span>
+                  )}
                 </td>
               </tr>
             ))}

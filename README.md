@@ -28,6 +28,19 @@ The AI never changes a score. If the numbers are wrong, fix the rule or the prod
 - **Compatibility rules**: the heat-map matrices the engine uses. Click a cell to change a score or add a note from your own field experience.
 - **Ask**: free questions ("which of our primers block tannins?") answered from your catalogue, datasheet passages and rules, with sources.
 
+### Loading your catalogue from a spreadsheet
+
+**Products → Import CSV** takes a spreadsheet with one row per product (format and a ready-to-paste
+message for whoever builds the file: [`docs/product-import-format.md`](docs/product-import-format.md)).
+It accepts English or French headers and free-text values, shows a preview of every conversion, and updates
+existing products (same brand + code, or brand + name) instead of duplicating them. Re-importing a file with
+just `brand, code, price_per_gallon` updates your prices. **Export CSV** gives the whole catalogue back in
+the same format.
+
+After the import, **Download datasheets** fetches each product's `datasheet_url` (PDF or web page) and
+indexes the text for the Ask page and the AI explanations. You can also let the AI fill fields that are
+still empty from the datasheet: it never overwrites a value from your file.
+
 The app ships with **fictional "Sample Co." demo products** so it works on day one. Remove them from the Products page once your real products are in.
 
 ## Quick start
@@ -98,6 +111,7 @@ src/lib/engine/   scoring + ranking + prep checklist (pure functions, tested)
 src/lib/db/       Drizzle schema, queries, seeding
 src/lib/ai/       OpenRouter client and the four AI tasks
 src/lib/search/   chunking + BM25 search over datasheets
+src/lib/import/   CSV import/export, English/French value normalisation
 src/app/          pages and API routes
 ```
 
