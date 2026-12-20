@@ -47,6 +47,8 @@ export const criteriaSchema = z.object({
     })
     .nullable()
     .default(null),
+  space: z.string().max(40).nullable().default(null),
+  afterHours: z.boolean().default(false),
   budgetMaxPerGallon: z.number().positive().max(10000).nullable(),
   sheen: z.enum(SHEENS).nullable(),
   notes: z.string().max(4000),
@@ -76,6 +78,8 @@ export const DEFAULT_CRITERIA: JobCriteria = {
   applicationTempC: 15,
   applicationMonth: null,
   color: null,
+  space: null,
+  afterHours: false,
   budgetMaxPerGallon: null,
   sheen: null,
   notes: '',

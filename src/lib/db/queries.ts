@@ -3,16 +3,16 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { DEFAULT_EXISTING_RULES, DEFAULT_SUBSTRATE_RULES } from '../domain/rules-seed';
 import { EMPTY_PRODUCT_INPUT, productInputSchema, productToInput, type ProductInput } from '../domain/product-schema';
 import type { PlannedRow } from '../import/products-csv';
-import type { Chemistry, ExistingRuleTarget, JobCriteria, Product, Substrate } from '../domain/types';
+import type { Chemistry, ExistingRuleTarget, JobCriteria, Product, SpaceType, Substrate } from '../domain/types';
 import { CHEMISTRIES, EXISTING_RULE_TARGETS, SUBSTRATES } from '../domain/types';
 import type { RuleSet } from '../engine/score';
-import { chunkText, expandTerms, normalize, tokenize } from '../search/text';
+import { addTermPairs, chunkText, expandTerms, glossaryPairs, normalize, tokenize } from '../search/text';
 import { distanceKm, stationLabel, type ClimateMonth, type ClimateStation } from '../domain/climate';
 import type { SiteClimate } from '../engine/prep';
 import type { ConvertedPackage } from '../import/package';
 import { getDb } from './client';
-import { climateStations, colors, compatRules, datasheetChunks, failureModes, products, type ProductRow } from './schema';
-import { applyPackageWith, insertSampleProducts } from './seed';
+import { climateStations, colors, compatRules, datasheetChunks, failureModes, guides, products, spaceTypes, type ProductRow } from './schema';
+import { applyPackageWith, insertSampleProducts, markPackageUploaded } from './seed';
 
 export interface ProductDetail extends Product {
   datasheetFile: string | null;
@@ -48,6 +48,9 @@ function rowToProduct(r: ProductRow): Product {
     testResults: r.testResults ?? [],
     ratingEvidence: r.ratingEvidence ?? {},
     siteLimits: r.siteLimits ?? null,
+    odour: r.odour ?? null,
+    certifications: r.certifications ?? [],
+    spaceLimits: r.spaceLimits ?? {},
     notes: r.notes,
     datasheetUrl: r.datasheetUrl,
     isSample: r.isSample,
@@ -82,6 +85,9 @@ const lightColumns = {
   testResults: products.testResults,
   ratingEvidence: products.ratingEvidence,
   siteLimits: products.siteLimits,
+  odour: products.odour,
+  certifications: products.certifications,
+  spaceLimits: products.spaceLimits,
   notes: products.notes,
   datasheetUrl: products.datasheetUrl,
   datasheetFile: products.datasheetFile,
@@ -279,6 +285,7 @@ export interface Passage {
  * Accents are ignored and English plurals stemmed.
  */
 export async function searchPassages(query: string, opts: { limit?: number; productIds?: string[] } = {}): Promise<Passage[]> {
+  await loadGuides();
   const terms = expandTerms([...new Set(tokenize(query))]).slice(0, 40);
   if (terms.length === 0 || opts.productIds?.length === 0) return [];
   const match = terms.map((t) => `"${t}"`).join(' OR ');
@@ -389,8 +396,13 @@ export async function listDatasheetQueue(): Promise<{ id: string; name: string; 
 // ---------------------------------------------------------------------------
 
 /** Insert or refresh products from a converted data package (see applyPackageWith). */
-export async function applyPackage(pkg: Pick<ConvertedPackage, 'products' | 'colors' | 'stations' | 'failureModes'>) {
-  return applyPackageWith(await getDb(), pkg);
+/** Apply a package the user uploaded (from then on, app updates don't refresh the catalogue from the bundled one). */
+export async function applyPackage(pkg: ConvertedPackage) {
+  const db = await getDb();
+  const result = await applyPackageWith(db, pkg);
+  await markPackageUploaded(db);
+  invalidateGuides();
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -436,7 +448,8 @@ export async function countReferenceData() {
   const db = await getDb();
   const [c] = await db.select({ n: sql<number>`count(*)` }).from(colors);
   const [s] = await db.select({ n: sql<number>`count(*)` }).from(climateStations);
-  return { colors: Number(c?.n ?? 0), stations: Number(s?.n ?? 0) };
+  const spaces = (await db.select().from(spaceTypes)).map((r) => ({ id: r.data.id, nameEn: r.data.nameEn, nameFr: r.data.nameFr }));
+  return { colors: Number(c?.n ?? 0), stations: Number(s?.n ?? 0), spaces };
 }
 
 export interface StationHit extends ClimateStation {
@@ -475,6 +488,54 @@ export async function getStation(id: string): Promise<{ station: ClimateStation;
 export async function listFailureModes() {
   const db = await getDb();
   return db.select().from(failureModes);
+}
+
+export interface Guide {
+  id: string;
+  kind: 'field_test' | 'tds_field' | 'glossary';
+  title: string;
+  body: string;
+}
+
+// Cached per module instance (the term pairs live in this instance's search module);
+// a shared version number lets a package upload refresh every instance.
+const gGuides = globalThis as unknown as { __paintGuidesVersion?: number };
+let guidesCache: { version: number; rows: Promise<Guide[]> } | null = null;
+
+/**
+ * Reference guides from the data package (field tests, datasheet decoder,
+ * glossary). Loading them also teaches the search the glossary's
+ * French ↔ English terms.
+ */
+export function loadGuides(): Promise<Guide[]> {
+  const version = gGuides.__paintGuidesVersion ?? 0;
+  if (guidesCache?.version !== version) {
+    const rows = (async () => {
+      const db = await getDb();
+      const all = (await db.select().from(guides)) as Guide[];
+      addTermPairs(glossaryPairs(all.filter((g) => g.kind === 'glossary').map((g) => ({ en: g.title, fr: g.body }))));
+      return all;
+    })();
+    rows.catch(() => (guidesCache = null));
+    guidesCache = { version, rows };
+  }
+  return guidesCache.rows;
+}
+
+export function invalidateGuides() {
+  gGuides.__paintGuidesVersion = (gGuides.__paintGuidesVersion ?? 0) + 1;
+}
+
+/** Occupancy situations (hospital, school in session…) from the data package. */
+export async function listSpaceTypes(): Promise<SpaceType[]> {
+  const db = await getDb();
+  return (await db.select().from(spaceTypes)).map((r) => r.data);
+}
+
+export async function getSpaceType(id: string | null): Promise<SpaceType | undefined> {
+  if (!id) return undefined;
+  const db = await getDb();
+  return (await db.select().from(spaceTypes).where(eq(spaceTypes.id, id)))[0]?.data;
 }
 
 /** The station's normals for the job's month, when the job has both. */

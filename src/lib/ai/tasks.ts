@@ -37,7 +37,10 @@ const list = <T extends string>(ids: readonly T[], label?: (id: T) => string) =>
 // 1. Free-text job description → structured criteria
 // ---------------------------------------------------------------------------
 
-export async function parseJob(description: string, current: JobCriteria) {
+export async function parseJob(description: string, current: JobCriteria, spaces: { id: string; nameEn: string }[] = []) {
+  const spaceLine = spaces.length
+    ? `\n- space: only for interior work in an occupied or sensitive building: ${spaces.map((s) => `${s.id} (${s.nameEn})`).join(', ')}\n- afterHours: true when the work is done evenings, weekends or while the space is closed`
+    : '';
   const system = `You convert a painting contractor's job description into structured criteria for a paint compatibility engine.
 Return ONLY a JSON object: {"criteria": {...}, "assumptions": ["..."]}.
 Put in "criteria" only the fields the description supports (directly or by clear common sense, e.g. "siding" means exterior). Use these exact ids:
@@ -53,7 +56,7 @@ Put in "criteria" only the fields the description supports (directly or by clear
 - applicationTempC: typical daytime temperature (°C) at the planned time and place of application (e.g. late October in Montréal ≈ 8)
 - applicationMonth: 1–12 when the description says when the work is planned
 - budgetMaxPerGallon: number in CAD, only if a budget per gallon is stated
-- sheen: ${list(SHEENS)}
+- sheen: ${list(SHEENS)}${spaceLine}
 The description may be in French or English. In "assumptions", list every inference that is not stated word for word, in the description's language, one short sentence each. Never invent a budget.`;
 
   const raw = await chat(
@@ -65,6 +68,10 @@ The description may be in French or English. In "assumptions", list every infere
   );
   const parsed = parseJsonLoose(raw) as { criteria?: unknown; assumptions?: unknown };
   const { criteria, rejected } = mergeCriteria(current, parsed.criteria ?? {});
+  if (criteria.space && criteria.space !== current.space && !spaces.some((s) => s.id === criteria.space)) {
+    criteria.space = current.space;
+    rejected.push('space');
+  }
   const assumptions = Array.isArray(parsed.assumptions)
     ? parsed.assumptions.filter((a): a is string => typeof a === 'string').slice(0, 12)
     : [];
@@ -87,6 +94,16 @@ function describeSystem(s: SystemEvaluation) {
     finishPricePerGallon: s.finish.pricePerGallon,
     primerPricePerGallon: s.primer?.pricePerGallon ?? null,
     estimatedMaterialCostPerGallonOfFinish: systemCost(s),
+    ...(s.space
+      ? {
+          occupiedSpace: {
+            verdict: s.space.verdict,
+            notes: s.space.notes,
+            preferredCertificationsHeld: s.space.preferredCerts,
+            reoccupancyHoursEstimate: s.space.reoccupancyHours,
+          },
+        }
+      : {}),
     factors: s.factors.map((f) => ({
       factor: f.label,
       score: f.score,
@@ -112,6 +129,7 @@ export function describeJob(c: JobCriteria) {
     color: c.color ? `${c.color.brand} ${c.color.number} ${c.color.name} (LRV ${c.color.lrv}, vinyl heat risk ${c.color.vinylRisk})` : null,
     budgetMaxPerGallon: c.budgetMaxPerGallon,
     sheen: c.sheen ? SHEEN_LABEL[c.sheen] : null,
+    occupiedSpace: c.space ? { space: c.space, afterHours: c.afterHours } : null,
     notes: c.notes || null,
   };
 }
@@ -132,6 +150,9 @@ export async function explainRecommendation(
     valuePick: rec.valuePick ? { ...describeSystem(rec.valuePick.system), comparedToBest: rec.valuePick.delta?.sentence } : null,
     otherSystems: rec.systems.slice(1, 5).map((s) => ({ system: systemName(s), holdScore: `${s.score}%` })),
     warnings: rec.warnings,
+    occupiedSpace: rec.space
+      ? { space: rec.space.name, productsRemoved: rec.space.removed, removedFor: rec.space.reasons, afterHoursOnlyRemoved: rec.space.afterHoursOnly }
+      : null,
     prepChecklist: rec.prep.map((p) => p.text),
   };
   const excerpts = passages.map((p, i) => `[${i + 1}] ${p.productName}\n${p.text}`).join('\n\n');
@@ -240,7 +261,7 @@ export async function askQuestion(
     products: Product[];
     passages: { productId: string; productName: string; text: string }[];
     rules: { title: string; text: string }[];
-    /** Paint failure guide entries (symptoms, causes, prevention, repair). */
+    /** Reference guides: paint failures (symptoms, causes, repair), field tests, datasheet terms. */
     guides?: { title: string; text: string }[];
     lang: Lang | 'auto';
   },
@@ -249,7 +270,7 @@ export async function askQuestion(
   const guideHits = bm25(
     (opts.guides ?? []).map((g) => ({ ...g, text: `${g.title}\n${g.text}` })),
     expandTerms(tokenize(question)).join(' '),
-    2,
+    3,
   ).map((h) => ({ kind: 'guide' as const, ...h.doc }));
   const sources: AskSource[] = [
     ...opts.passages.map((d, i) => ({ n: i + 1, kind: 'datasheet' as const, title: d.productName, productId: d.productId, text: d.text })),
@@ -257,7 +278,7 @@ export async function askQuestion(
   ];
 
   const system = `You answer questions from a painting company's estimators and painters about which products to use, using the company's own product catalogue, datasheet excerpts and compatibility rules.
-- Base the answer on the catalogue excerpt (products relevant to the question) and the numbered sources (datasheets, the paint-failure guide, compatibility rules); cite them as [1], [2].
+- Base the answer on the catalogue excerpt (products relevant to the question) and the numbered sources (datasheets, reference guides (paint failures, field tests, datasheet terms), compatibility rules); cite them as [1], [2].
 - When the sources don't settle it, say so, then give general industry guidance clearly marked as general guidance.
 - Products marked DEMO are fictional samples: mention that if you recommend one.
 - Be concise and practical, markdown.

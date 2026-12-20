@@ -5,12 +5,12 @@ import { criteriaSchema, DEFAULT_CRITERIA } from '@/lib/domain/criteria';
 import type { JobCriteria } from '@/lib/domain/types';
 import type { Recommendation } from '@/lib/engine/recommend';
 import { apiFetch } from '../ui';
-import { JobForm } from './JobForm';
+import { JobForm, type ReferenceData } from './JobForm';
 import { Results } from './Results';
 
 const STORAGE_KEY = 'advisor.criteria.v1';
 
-export function Advisor({ aiEnabled, referenceData }: { aiEnabled: boolean; referenceData: { colors: number; stations: number } }) {
+export function Advisor({ aiEnabled, referenceData }: { aiEnabled: boolean; referenceData: ReferenceData }) {
   const [criteria, setCriteria] = useState<JobCriteria>(DEFAULT_CRITERIA);
   const [loaded, setLoaded] = useState(false);
   const [rec, setRec] = useState<Recommendation | null>(null);

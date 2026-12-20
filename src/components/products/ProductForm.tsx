@@ -5,8 +5,11 @@ import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import {
   CATEGORY_LABEL,
+  certLabel,
   CHEMISTRY_INFO,
   FEATURE_INFO,
+  HEALTH_CERTS,
+  ODOUR_LABEL,
   SHEEN_LABEL,
   SUBSTRATE_GROUPS,
   SUBSTRATE_INFO,
@@ -20,8 +23,10 @@ import {
   SHEENS,
   SUBSTRATES,
   type ManufacturerSystem,
+  type OdourInfo,
   type RatingKey,
   type SiteLimits,
+  type SpaceVerdict,
   type TestResult,
 } from '@/lib/domain/types';
 import { Alert, apiFetch, Badge, Chip, Field, Spinner } from '../ui';
@@ -73,6 +78,9 @@ export function ProductForm({
   testResults = [],
   ratingEvidence = {},
   siteLimits = null,
+  odour = null,
+  certifications = [],
+  spaceLimits = [],
 }: {
   id?: string;
   initial: ProductInput;
@@ -85,6 +93,10 @@ export function ProductForm({
   testResults?: TestResult[];
   ratingEvidence?: Partial<Record<RatingKey, string>>;
   siteLimits?: SiteLimits | null;
+  odour?: OdourInfo | null;
+  certifications?: string[];
+  /** Occupied-space verdicts that are not OK, with the space names resolved. */
+  spaceLimits?: { space: string; verdict: SpaceVerdict['verdict']; reasons: string | null }[];
 }) {
   const router = useRouter();
   const [p, setP] = useState<ProductInput>(initial);
@@ -432,6 +444,51 @@ export function ProductForm({
                   ))}
                 </tbody>
               </table>
+            </section>
+          )}
+
+          {(odour || certifications.length > 0 || spaceLimits.length > 0) && (
+            <section className="card space-y-2 p-4 text-xs text-slate-600">
+              <h2 className="text-sm font-semibold text-slate-900">Odour, emissions & occupied spaces</h2>
+              {odour && (
+                <div>
+                  {ODOUR_LABEL[odour.level] ?? odour.level} ({odour.score}/5)
+                  {odour.reoccupancyHours !== null && ` · ventilate ~${odour.reoccupancyHours} h before re-occupancy`}
+                  <span className="block text-slate-400">Estimate from VOC, safety-data-sheet ingredients and claims, not a measured odour test.</span>
+                </div>
+              )}
+              {odour && odour.healthFlags.length > 0 && (
+                <ul className="list-disc pl-4">
+                  {odour.healthFlags.map((f) => (
+                    <li key={f}>{f}</li>
+                  ))}
+                </ul>
+              )}
+              {certifications.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {certifications.map((c) => (
+                    <Badge key={c} tone={HEALTH_CERTS.includes(c) ? 'brand' : 'slate'}>
+                      {certLabel(c)}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              {spaceLimits.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer font-medium text-slate-700">
+                    Limited in {spaceLimits.length} kind{spaceLimits.length === 1 ? '' : 's'} of occupied space
+                  </summary>
+                  <ul className="mt-1 space-y-0.5">
+                    {spaceLimits.map((s) => (
+                      <li key={s.space}>
+                        <span className="text-slate-700">{s.space}</span>:{' '}
+                        {s.verdict === 'not_suitable' ? 'not suitable' : s.verdict === 'after_hours_only' ? 'after hours only' : 'verify'}
+                        {s.reasons ? ` (${s.reasons})` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
             </section>
           )}
 

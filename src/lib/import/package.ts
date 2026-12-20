@@ -1,7 +1,22 @@
 import { unzipSync } from 'fflate';
 import { CHEMISTRY_INFO } from '../domain/catalog';
 import { distanceKm, type ClimateMonth, type ClimateStation } from '../domain/climate';
-import type { Category, Chemistry, Feature, ManufacturerSystem, Product, RatingKey, Ratings, Sheen, SiteLimits, Substrate, TestResult } from '../domain/types';
+import type {
+  Category,
+  Chemistry,
+  Feature,
+  ManufacturerSystem,
+  OdourInfo,
+  Product,
+  RatingKey,
+  Ratings,
+  Sheen,
+  SiteLimits,
+  SpaceType,
+  SpaceVerdict,
+  Substrate,
+  TestResult,
+} from '../domain/types';
 import { RATING_KEYS } from '../domain/types';
 import { parseCsv } from './csv';
 import { inferChemistry, mapSheens, parseUse } from './normalize';
@@ -33,6 +48,15 @@ export interface PackageTables {
   climateStations?: Row[];
   climateMonthly?: Row[];
   failureModes?: Row[];
+  // v4 extensions
+  spaceTypes?: Row[];
+  spaceSuitability?: Row[];
+  odour?: Row[];
+  certifications?: Row[];
+  chemistryFlags?: Row[];
+  fieldTests?: Row[];
+  glossary?: Row[];
+  tdsDecoder?: Row[];
 }
 
 export interface ConvertedColor {
@@ -57,11 +81,21 @@ export interface ConvertedFailureMode {
   repair: string | null;
 }
 
+/** Reference text for search and answers (field tests, datasheet decoder, glossary). */
+export interface ConvertedGuide {
+  id: string;
+  kind: 'field_test' | 'tds_field' | 'glossary';
+  title: string;
+  body: string;
+}
+
 export interface ConvertedPackage {
   products: ConvertedProduct[];
   colors: ConvertedColor[];
   stations: { station: ClimateStation; months: ClimateMonth[] }[];
   failureModes: ConvertedFailureMode[];
+  spaceTypes: SpaceType[];
+  guides: ConvertedGuide[];
   report: PackageReport;
 }
 
@@ -88,6 +122,12 @@ export interface PackageReport {
   colors: number;
   stations: number;
   failureModes: number;
+  /** Products with an odour / emissions profile. */
+  odourProfiles: number;
+  /** Products flagged for strong solvents that can lift paint underneath. */
+  strongSolvents: number;
+  spaceTypes: number;
+  guides: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -137,6 +177,14 @@ export function readPackage(files: Record<string, string>): PackageTables {
     climateStations: tableFromCsv(find('csv/climate_stations.csv') ?? ''),
     climateMonthly: tableFromCsv(find('csv/climate_monthly.csv') ?? ''),
     failureModes: tableFromCsv(find('csv/failure_modes.csv') ?? ''),
+    spaceTypes: tableFromCsv(find('csv/space_types.csv') ?? ''),
+    spaceSuitability: tableFromCsv(find('csv/product_space_suitability.csv') ?? ''),
+    odour: tableFromCsv(find('csv/product_odour_emissions.csv') ?? ''),
+    certifications: tableFromCsv(find('csv/product_certifications.csv') ?? ''),
+    chemistryFlags: tableFromCsv(find('csv/product_chemistry_flags.csv') ?? ''),
+    fieldTests: tableFromCsv(find('csv/field_tests.csv') ?? ''),
+    glossary: tableFromCsv(find('csv/glossary_en_fr.csv') ?? ''),
+    tdsDecoder: tableFromCsv(find('csv/tds_decoder.csv') ?? ''),
   };
 }
 
@@ -152,6 +200,14 @@ export const PACKAGE_FILES = [
   'csv/climate_stations.csv',
   'csv/climate_monthly.csv',
   'csv/failure_modes.csv',
+  'csv/space_types.csv',
+  'csv/product_space_suitability.csv',
+  'csv/product_odour_emissions.csv',
+  'csv/product_certifications.csv',
+  'csv/product_chemistry_flags.csv',
+  'csv/field_tests.csv',
+  'csv/glossary_en_fr.csv',
+  'csv/tds_decoder.csv',
   'tds_fulltext.jsonl',
 ];
 const WANTED = PACKAGE_FILES;
@@ -237,6 +293,8 @@ const INACTIVE_ROLES: Record<string, string> = {
 const PRIMER_NAME = /\b(primers?|primaire|appr[eê]t|sealer|scellant|undercoater|sous-couche|surfacer|block filler|bouche-pores)\b/i;
 const CLEAR_NAME = /\bclear\b|polycrylic|varnish|vernis|spar urethane|lacquer|laque|stays clear|incolore|minwax/i;
 const ROOF_NAME = /\broof|toiture|\btoit\b|uniflex/i;
+/** Products for one special job (heat, flashing, fire protection): only on request, never as a general pick. */
+const SPECIALTY_NAME = /hi-?temp|high[- ]temp|heat[- ]?(flex|resist)|hautes? temp[eé]rature|liquid flashing|intumesc/i;
 const CLEAR_FINISH = 'Clear finish (natural-wood finishing is not modelled yet)';
 
 /** Tier → rating offsets from the chemistry baseline (estimates, editable per product). */
@@ -295,11 +353,28 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
     colors: 0,
     stations: 0,
     failureModes: 0,
+    odourProfiles: 0,
+    strongSolvents: 0,
+    spaceTypes: 0,
+    guides: 0,
   };
   const specsById = new Map((t.specsExt ?? []).map((s) => [s.product_id, s]));
   const testsById = new Map<string, Row[]>();
   for (const tr of t.testResults ?? []) testsById.set(tr.product_id, [...(testsById.get(tr.product_id) ?? []), tr]);
   const ids = new Set(t.products.map((p) => p.product_id));
+  const odourById = new Map((t.odour ?? []).map((o) => [o.product_id, o]));
+  const flagsById = new Map((t.chemistryFlags ?? []).map((f) => [f.product_id, f]));
+  const certsById = new Map<string, Set<string>>();
+  for (const c of t.certifications ?? []) {
+    if (!c.product_id || !c.certification) continue;
+    certsById.set(c.product_id, (certsById.get(c.product_id) ?? new Set()).add(c.certification));
+  }
+  const spaceById = new Map<string, Record<string, SpaceVerdict>>();
+  for (const s of t.spaceSuitability ?? []) {
+    const v = toSpaceVerdict(s);
+    if (!v) continue;
+    spaceById.set(s.product_id, { ...(spaceById.get(s.product_id) ?? {}), [s.space_id]: v });
+  }
 
   const listed = new Map<string, string[]>();
   const excluded = new Map<string, string[]>();
@@ -336,6 +411,8 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
     if (chemistry === 'acrylic_latex' && yes(r.dtm)) chemistry = 'dtm_acrylic';
     if (chemistry === 'acrylic_latex' && r.role === 'primer' && /bonding|adhesion/i.test(name)) chemistry = 'bonding_acrylic';
     if (chemistry === 'acrylic_latex' && /elastomeric/i.test(name)) chemistry = 'elastomeric';
+    // "Stain blocking" primers and paints are not stains.
+    if (chemistry === 'acrylic_stain' && /stain[- ]?block/i.test(name)) chemistry = /shellac/i.test(name) ? 'shellac' : 'acrylic_latex';
 
     // Category
     const paintAndPrimer = /paint\s*(&|and|\+)\s*primer|peinture\s*(et|&)\s*appr[eê]t/i.test(name);
@@ -351,6 +428,8 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
       inactive.push(INACTIVE_ROLES.cleaner_prep);
     } else if (ROOF_NAME.test(name) && r.role !== 'roof_coating') {
       inactive.push(INACTIVE_ROLES.roof_coating);
+    } else if (SPECIALTY_NAME.test(name) && r.role !== 'specialty') {
+      inactive.push('Specialty product (high-heat, flashing or fire protection)');
     } else if ((r.role === 'clear_finish' || CLEAR_NAME.test(name)) && r.role !== 'stain' && !/primer|appr[eê]t|undercoater/i.test(name)) {
       inactive.push(CLEAR_FINISH);
     } else if (INACTIVE_ROLES[r.role]) inactive.push(INACTIVE_ROLES[r.role]);
@@ -407,6 +486,18 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
     if (spec?.immersion_rated === '1' && spec.not_for_immersion !== '1' && !saysNoImmersion) features.add('immersion_rated');
     if (spec?.cold_weather_product === '1' && (num(r.min_app_temp_c) ?? 99) <= 5) features.add('low_temp');
     const siteLimits = spec ? toSiteLimits(spec) : null;
+
+    // Emissions / odour and solvents (v4 packages: safety data sheets + datasheet claims)
+    const od = odourById.get(id);
+    const waterborne = od?.carrier === 'water' || /water[- ]?based|waterborne|[aà] base d'eau/i.test(name);
+    if (flagsById.get(id)?.strong_solvent_lift_risk === '1' && !waterborne) features.add('strong_solvents');
+    const odour = od ? toOdour(od, chemistry) : null;
+    const vocGL = num(r.voc_g_l);
+    const certifications = [...new Set([...(certsById.get(id) ?? []), ...(od?.certifications ?? '').split('|').filter(Boolean)])]
+      // Drop claims the product's own numbers contradict (text-mined from another product on the sheet).
+      .filter((c) => !(c === 'zero_voc_claim' && vocGL !== null && vocGL > 5))
+      .filter((c) => !(/low_odour|odourless/.test(c) && odour !== null && odour.score >= 3))
+      .sort();
     const maxAppTempC = num(spec?.max_app_temp_c);
     if (maxAppTempC !== null) report.maxAppTempFilled++;
 
@@ -543,6 +634,9 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
       testResults,
       ratingEvidence,
       siteLimits,
+      odour,
+      certifications,
+      spaceLimits: spaceById.get(id) ?? {},
       notes: [notes, inactive.length ? `Inactive: ${inactive.join('; ')}.` : ''].filter(Boolean).join(' ') || null,
       datasheetUrl: r.tds_url || null,
       isSample: false,
@@ -553,6 +647,8 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
     report.total++;
     report.byBrand[r.brand] = (report.byBrand[r.brand] ?? 0) + 1;
     if (product.active) report.active++;
+    if (odour) report.odourProfiles++;
+    if (features.has('strong_solvents')) report.strongSolvents++;
     for (const reason of inactive) report.inactive[reason] = (report.inactive[reason] ?? 0) + 1;
   }
   const colors = (t.colors ?? []).map(toColor).filter((c): c is ConvertedColor => !!c);
@@ -568,10 +664,14 @@ export function convertPackage(t: PackageTables): ConvertedPackage {
       prevention: f.prevention || null,
       repair: f.repair || null,
     }));
+  const spaceTypes = (t.spaceTypes ?? []).map(toSpaceType).filter((s): s is SpaceType => !!s);
+  const guides = toGuides(t);
   report.colors = colors.length;
   report.stations = stations.length;
   report.failureModes = failureModes.length;
-  return { products, colors, stations, failureModes, report };
+  report.spaceTypes = spaceTypes.length;
+  report.guides = guides.length;
+  return { products, colors, stations, failureModes, spaceTypes, guides, report };
 }
 
 // ---------------------------------------------------------------------------
@@ -719,4 +819,106 @@ function borrowHumidity(all: { station: ClimateStation; months: ClimateMonth[] }
       m.dawnMarginC ??= dm.dawnMarginC;
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// v4 helpers
+// ---------------------------------------------------------------------------
+
+const TWO_PART: ReadonlySet<Chemistry> = new Set<Chemistry>(['epoxy_2k', 'polyurethane_2k']);
+
+function toOdour(o: Row, chemistry: Chemistry | null): OdourInfo | null {
+  const score = num(o.odour_score_0_5);
+  if (score === null) return null;
+  const healthFlags = (o.health_flags || '')
+    .split(';')
+    .map((f) => f.trim())
+    .filter(Boolean)
+    // The package sometimes tags 1-part products as two-component; trust the chemistry.
+    .filter((f) => !/^two-component/i.test(f) || (chemistry !== null && TWO_PART.has(chemistry)));
+  return { score, level: o.odour_level || '', reoccupancyHours: num(o.reoccupancy_hours_est), healthFlags };
+}
+
+/** "product not rated for interior/exterior" is already handled by the interior/exterior filter. */
+const LOCATION_REASON = /^product not rated for (interior|exterior)$/i;
+
+function toSpaceVerdict(s: Row): SpaceVerdict | null {
+  const verdict = s.verdict;
+  if (verdict !== 'not_suitable' && verdict !== 'after_hours_only' && verdict !== 'verify') return null;
+  const reasons = (s.reasons || '')
+    .split(';')
+    .map((r) => r.trim())
+    .filter((r) => r && !LOCATION_REASON.test(r));
+  if (verdict === 'not_suitable' && reasons.length === 0) return null;
+  return { verdict, reasons: reasons.join('; ') || null };
+}
+
+function toSpaceType(s: Row): SpaceType | null {
+  if (!s.space_id || !s.name_en) return null;
+  return {
+    id: s.space_id,
+    nameEn: s.name_en,
+    nameFr: s.name_fr || null,
+    notes: s.notes || null,
+    preferredCertifications: (s.preferred_certifications || '').split('|').filter(Boolean),
+    maxOdourScore: num(s.max_odour_score),
+    maxVocGL: num(s.max_voc_g_l),
+    waterborneOnly: yes(s.waterborne_only),
+  };
+}
+
+const slug = (v: string) =>
+  v
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '');
+
+function toGuides(t: PackageTables): ConvertedGuide[] {
+  const out: ConvertedGuide[] = [];
+  const line = (label: string, v: string | undefined) => (v ? `${label}: ${v}` : '');
+  for (const f of t.fieldTests ?? []) {
+    if (!f.test_id || !f.name) continue;
+    out.push({
+      id: `field_test:${f.test_id}`,
+      kind: 'field_test',
+      title: f.name,
+      body: [
+        line('Tells you', f.tells_you),
+        line('Tools', f.tools),
+        line('Procedure', f.procedure),
+        line('Interpretation', f.interpretation),
+        line('Standard', f.standard),
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    });
+  }
+  for (const d of t.tdsDecoder ?? []) {
+    if (!d.field) continue;
+    out.push({
+      id: `tds_field:${slug(d.db_column || d.field)}`,
+      kind: 'tds_field',
+      title: `Datasheet: ${d.field}${d.unit ? ` (${d.unit})` : ''}`,
+      body: [
+        d.what_it_means,
+        line('How to use it', d.how_to_use),
+        line('Better', d.better && d.better !== 'n/a' ? d.better : ''),
+        line('Typical range', d.typical_range),
+        line('Red flags', d.red_flags),
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    });
+  }
+  const seen = new Set<string>();
+  for (const g of t.glossary ?? []) {
+    if (!g.term_en || !g.term_fr) continue;
+    const id = `glossary:${slug(g.term_en)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, kind: 'glossary', title: g.term_en, body: g.term_fr });
+  }
+  return out;
 }

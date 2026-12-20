@@ -99,7 +99,7 @@ export function AskPanel({ aiEnabled, passageCount }: { aiEnabled: boolean; pass
                   <li key={s.n}>
                     <details>
                       <summary className="cursor-pointer text-slate-600">
-                        [{s.n}] {s.kind === 'rule' ? 'Rule: ' : s.kind === 'guide' ? 'Failure guide: ' : ''}
+                        [{s.n}] {s.kind === 'rule' ? 'Rule: ' : s.kind === 'guide' ? 'Guide: ' : ''}
                         {s.productId ? (
                           <Link className="text-brand-600 hover:underline" href={`/products/${s.productId}`}>
                             {s.title}

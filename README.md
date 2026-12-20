@@ -43,15 +43,15 @@ still empty from the datasheet: it never overwrites a value from your file.
 
 ### The bundled manufacturer catalogue
 
-`seed/paint_compat_db.zip` (v2) is a datasheet extraction for **MF Paints, Sherwin-Williams and Benjamin Moore**
-(727 technical data sheets, extracted 2026-12-18, extended 2026-12-19). On first start with an empty database it
-is loaded automatically:
+`seed/paint_compat_db.zip` (v4) is a datasheet extraction for **MF Paints, Sherwin-Williams and Benjamin Moore**
+(727 technical data sheets and their safety data sheets, extracted 2026-12-18, extended up to 2026-12-20). On first
+start with an empty database it is loaded automatically:
 
-- **583 products active in the advisor**, with the manufacturers' own primer → finish systems per substrate,
+- **547 products active in the advisor**, with the manufacturers' own primer → finish systems per substrate,
   "do not use on" exclusions, maximum application temperatures (278 products), datasheet application limits
   (max humidity, dew-point margin, masonry cure time…), published test results, and the full datasheet text
   indexed for search. Products that aren't paint systems (hardeners, cleaners, line-marking paint, roof
-  coatings), discontinued ones, and ones missing their chemistry or interior/exterior use are imported
+  coatings, high-heat and flashing products), discontinued ones, and ones missing their chemistry or interior/exterior use are imported
   **inactive**, with the reason in their notes.
 - **7,306 colours** (SW, BM, MF) with LRV and estimated surface temperature in sun: picking the colour on the
   Advisor sets the heat / vinyl-warping risk instead of a "dark colour" checkbox.
@@ -61,6 +61,19 @@ is loaded automatically:
   the nearest one that does (within 150 km), and say so.
 - **A paint-failure guide** (32 defects, EN/FR: blistering, saponification, tannin bleed…) used as a source on
   the Ask page.
+- **Occupied spaces** (14 kinds: hospital, CHSLD / seniors' residence, daycare, school in session, office,
+  occupied condo, food plant…). Pick one on the Advisor ("Occupied space"): products too strong in odour,
+  solvents or VOC for it are removed (with the reasons), "after hours only" products come back when you tick
+  "Work after hours", and each result shows its odour level, the certifications that space prefers
+  (GREENGUARD Gold, CDPH v1.2…) and an estimated ventilation time before people return. Verdicts are
+  estimates from VOC, safety-data-sheet ingredients and datasheet claims, not measured odour tests: the
+  client's spec wins.
+- **Solvent lifting.** 76 products contain strong solvents (xylene, ketones) per their safety data sheet.
+  Straight over old latex or oil paint, or over a latex/alkyd primer their datasheet doesn't pair them with,
+  they're capped (they can soften, wrinkle and lift the paint underneath), with a "solvent rub" test tip.
+- **18 field tests** (alcohol rub, MEK rub, tape test, plastic-sheet moisture test…) and **17 datasheet terms**
+  ("what does volume solids mean, what's a red flag") used as Ask sources, and a **135-term EN/FR glossary** that
+  lets French questions find English datasheet text (farinage → chalking, point de rosée → dew point…).
 
 What the import uses, and what it doesn't:
 
@@ -74,14 +87,19 @@ What the import uses, and what it doesn't:
   contractor −0.5 UV, builder −1 UV). The source of each rating is shown on the product page and in
   "Why this score?".
 - **Not imported:** the package's own rule tables (its "EPI" scores: the app keeps one editable set of
-  compatibility rules), and its regulation, corrosion (ISO), wood-species, chemical-resistance and SDS tables
-  (useful later; see Ideas).
+  compatibility rules), and its regulation, corrosion (ISO and by location), facade sun by orientation,
+  peer rankings, film build / transfer efficiency, wood-species and chemical-resistance tables (useful later;
+  see Ideas).
 - **Not in the package: prices.** Add them with a CSV of `brand, code, price_per_gallon` (Import CSV) to enable
   the budget comparisons.
 
 To refresh the catalogue later (new datasheets, new products), upload a newer `paint_compat_db.zip` on
-**Products → Import CSV → Import a datasheet data package**. Datasheet facts are updated; your prices,
-ratings, notes, active/inactive choices, category, chemistry and use are kept.
+**Products → Import CSV → Import a datasheet data package**. Datasheet facts are updated and prices are always
+kept. Products you edited since the last load keep your ratings, notes, active/inactive choice, category,
+chemistry and use; the others take the package's values.
+
+When an app update ships a newer bundled package, the catalogue is refreshed the same way on the next start
+(about 3 s), unless you have uploaded a package yourself since.
 
 Without the package (`SEED_DATA_PACKAGE=false`), the app starts with fictional "Sample Co." demo products instead.
 
@@ -114,7 +132,7 @@ Without a key, everything except the AI buttons works.
 
 For each finish in the catalogue the engine tries every primer (and no primer), keeps the best combination, and scores it on:
 
-- **Gating factors**: adhesion of the first coat (to the substrate or the old paint, including glossy/chalking/peeling penalties and product features like *tannin blocking* or *bonding*), primer ↔ finish compatibility, application temperature vs the datasheet minimum, and heat build-up on vinyl. If one of these is weak, the whole score is capped near it, because a system is only as strong as its weakest link.
+- **Gating factors**: adhesion of the first coat (to the substrate or the old paint, including glossy/chalking/peeling penalties and product features like *tannin blocking* or *bonding*), primer ↔ finish compatibility, application temperature vs the datasheet minimum, heat build-up on vinyl, and a finish made for another kind of surface (a wood stain on steel, a masonry coating on wood, unless its datasheet lists the surface). If one of these is weak, the whole score is capped near it, because a system is only as strong as its weakest link.
 - **Performance factors**: what the job needs (1–5, derived from substrate movement, the climate's temperature swing, sun, moisture, traffic, humidity) vs the product's 1–5 ratings (flexibility, UV, moisture, abrasion, mildew, breathability). Each level short costs about 22 points on that factor, and factors weigh more when the job demands more.
 
 Budget comparisons attribute the score gap to the factors that cause it, which gives sentences like *"mainly due to sun exposure"*. All weights and thresholds are at the top of `src/lib/engine/score.ts`.
@@ -160,8 +178,8 @@ src/app/          pages and API routes
 
 ## Test jobs (golden jobs)
 
-`src/lib/golden/jobs.ts` holds 29 real situations (cedar, vinyl in a dark colour, galvanized railings, decks,
-fresh concrete, melamine cabinets, November in Québec City…) with the answer an experienced painter would
+`src/lib/golden/jobs.ts` holds 31 real situations (cedar, vinyl in a dark colour, galvanized railings, decks,
+fresh concrete, melamine cabinets, November in Québec City, an occupied daycare, enamel over old latex…) with the answer an experienced painter would
 accept, written as checks rather than exact products ("first coat blocks tannins", "never alkyd on zinc").
 
 - `npm test` runs them against the bundled catalogue. A rule or data change that breaks one fails the build.
@@ -174,8 +192,11 @@ accept, written as checks rather than exact products ("first coat blocks tannins
 
 ## Ideas for next steps
 
-- **Surface type input** (walls / ceiling / trim & doors / cabinets / floor): equally scored products are
-  currently ordered by name, so a floor or ceiling paint can come up for walls (known issue in test job G26).
+- **Surface type input** (walls / ceiling / trim & doors / cabinets / floor): floor and porch paints are now
+  kept to floors and decks, but a ceiling or dry-fall paint can still tie with wall paints. Equal scores are
+  ordered by price, then (indoors) lower odour, then volume solids compared within the same paint type.
+- **Sun by wall orientation and corrosion by location**: the v4 package has facade irradiance (by orientation)
+  and corrosion estimates per station; both could refine the UV and metal requirements.
 
 - **Canadian VOC check**: the package has the federal limits (SOR/2009-264); Sherwin-Williams sheets are US
   versions. Needs a reviewed mapping from products to regulation categories before it can warn reliably.

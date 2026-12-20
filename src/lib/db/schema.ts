@@ -1,6 +1,20 @@
 import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { Category, Chemistry, Feature, ManufacturerSystem, RatingKey, Ratings, Sheen, SiteLimits, Substrate, TestResult } from '../domain/types';
+import type {
+  Category,
+  Chemistry,
+  Feature,
+  ManufacturerSystem,
+  OdourInfo,
+  RatingKey,
+  Ratings,
+  Sheen,
+  SiteLimits,
+  SpaceType,
+  SpaceVerdict,
+  Substrate,
+  TestResult,
+} from '../domain/types';
 import type { ClimateMonth, ClimateStation } from '../domain/climate';
 
 export const products = sqliteTable('products', {
@@ -30,6 +44,9 @@ export const products = sqliteTable('products', {
   testResults: text('test_results', { mode: 'json' }).$type<TestResult[]>().notNull().default(sql`'[]'`),
   ratingEvidence: text('rating_evidence', { mode: 'json' }).$type<Partial<Record<RatingKey, string>>>().notNull().default(sql`'{}'`),
   siteLimits: text('site_limits', { mode: 'json' }).$type<SiteLimits | null>(),
+  odour: text('odour', { mode: 'json' }).$type<OdourInfo | null>(),
+  certifications: text('certifications', { mode: 'json' }).$type<string[]>().notNull().default(sql`'[]'`),
+  spaceLimits: text('space_limits', { mode: 'json' }).$type<Record<string, SpaceVerdict>>().notNull().default(sql`'{}'`),
   notes: text('notes'),
   datasheetUrl: text('datasheet_url'),
   datasheetFile: text('datasheet_file'),
@@ -121,4 +138,18 @@ export const failureModes = sqliteTable('failure_modes', {
   causes: text('causes'),
   prevention: text('prevention'),
   repair: text('repair'),
+});
+
+/** Occupancy situations and their limits (from data packages). */
+export const spaceTypes = sqliteTable('space_types', {
+  id: text('id').primaryKey(),
+  data: text('data', { mode: 'json' }).$type<SpaceType>().notNull(),
+});
+
+/** Reference guides for search and answers: field tests, datasheet decoder… */
+export const guides = sqliteTable('guides', {
+  id: text('id').primaryKey(),
+  kind: text('kind').$type<'field_test' | 'tds_field' | 'glossary'>().notNull(),
+  title: text('title').notNull(),
+  body: text('body').notNull(),
 });

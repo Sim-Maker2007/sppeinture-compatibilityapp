@@ -34,6 +34,8 @@ export interface GoldenChecks {
   factor?: { key: FactorKey; min?: number; max?: number };
   /** The prep checklist must mention each of these. */
   prepMentions?: RegExp[];
+  /** No coat of the top N systems may have an odour score (0–5) above this. */
+  maxOdourInTop?: { n: number; max: number };
 }
 
 export interface GoldenJob {
@@ -53,7 +55,6 @@ export interface GoldenJob {
 
 const ROOF = /roof|uniflex|toiture/i;
 const WALL_MISFIT = /ceiling|plafond|floor|plancher|dry.?fall|porch|patio/i;
-const SURFACE_ISSUE = 'The app does not know if the surface is a wall, ceiling, trim or floor yet, so ceiling or floor paints can tie with wall paints.';
 
 const INTERIOR: Partial<JobCriteria> = {
   location: 'interior',
@@ -416,7 +417,6 @@ export const GOLDEN_JOBS: GoldenJob[] = [
       prepMentions: [/moisture/i],
     },
     status: 'proposed',
-    knownIssue: SURFACE_ISSUE,
   },
   {
     id: 'G27',
@@ -457,6 +457,38 @@ export const GOLDEN_JOBS: GoldenJob[] = [
       firstCoat: { chemistry: ['alkyd', 'dtm_acrylic', 'epoxy_2k'], features: ['rust_inhibitive'] },
       notInTop: { n: 1, finish: { name: /ceiling paint|plafond/i }, why: 'ceiling paint as the finish on steel' },
       prepMentions: [/rust/i],
+    },
+    status: 'proposed',
+  },
+  // ---------------------------------------------------------------- occupied spaces & solvents
+  {
+    id: 'G30',
+    title: 'Daycare walls, open during the day',
+    situation: 'Interior drywall in a daycare (CPE), old latex in good shape, painted while the children are there.',
+    criteria: { ...INTERIOR, substrate: 'drywall', existingCoating: 'acrylic_latex', condition: 'sound', space: 'daycare', afterHours: false },
+    expected: 'Very-low-odour, zero/low-VOC waterborne acrylic (GREENGUARD Gold or similar). Nothing solvent-borne, no 2-part coatings.',
+    why: 'Children are the most sensitive occupants; odour and VOC must stay minimal while the space is in use.',
+    checks: {
+      notInTop: {
+        n: 3,
+        firstCoat: { chemistry: ['alkyd', 'epoxy_2k', 'polyurethane_2k'] },
+        finish: { chemistry: ['alkyd', 'epoxy_2k', 'polyurethane_2k'] },
+        why: 'solvent-borne or 2-part coating in an occupied daycare',
+      },
+      maxOdourInTop: { n: 3, max: 1 },
+      prepMentions: [/ventilat/i],
+    },
+    status: 'proposed',
+  },
+  {
+    id: 'G31',
+    title: 'Steel railing painted with latex, going to industrial enamel',
+    situation: 'Exterior steel railing previously painted with latex (sound), customer wants a hard industrial enamel.',
+    criteria: { substrate: 'steel', existingCoating: 'acrylic_latex', condition: 'sound', sun: 'partial', traffic: 'moderate' },
+    expected: 'Waterborne DTM / acrylic or urethane-alkyd enamel that is safe over latex, or a barrier primer first. Not a xylene/ketone-based enamel or epoxy straight over the latex.',
+    why: 'Strong solvents (xylene, ketones) soften and lift old latex: wrinkling and peeling.',
+    checks: {
+      notInTop: { n: 3, firstCoat: { features: ['strong_solvents'] }, why: 'strong-solvent coating straight over old latex' },
     },
     status: 'proposed',
   },

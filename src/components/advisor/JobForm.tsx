@@ -62,6 +62,12 @@ function NumberInput({
   );
 }
 
+export interface ReferenceData {
+  colors: number;
+  stations: number;
+  spaces: { id: string; nameEn: string; nameFr: string | null }[];
+}
+
 function presetClimate(id: string): ClimateInput {
   return climateFromPreset(climatePreset(id)!);
 }
@@ -77,7 +83,7 @@ export function JobForm({
   onChange: (c: JobCriteria) => void;
   aiEnabled: boolean;
   onReset: () => void;
-  referenceData: { colors: number; stations: number };
+  referenceData: ReferenceData;
 }) {
   const [description, setDescription] = useState('');
   const [parsing, setParsing] = useState(false);
@@ -316,6 +322,26 @@ export function JobForm({
             ))}
           </select>
         </Field>
+        {referenceData.spaces.length > 0 && (
+          <>
+            <Field label="Occupied space" hint="Removes products too strong in odour, solvents or VOC for the people in the building.">
+              <select className="input" value={c.space ?? ''} onChange={(e) => upd({ space: e.target.value || null })}>
+                <option value="">Not a concern</option>
+                {referenceData.spaces.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.nameEn}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {c.space && (
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input type="checkbox" checked={c.afterHours} onChange={(e) => upd({ afterHours: e.target.checked })} />
+                Work after hours / while closed (with ventilation before people return)
+              </label>
+            )}
+          </>
+        )}
       </section>
     </div>
   );

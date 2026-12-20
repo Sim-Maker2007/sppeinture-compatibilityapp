@@ -71,6 +71,7 @@ export const FEATURES = [
   'breathable',
   'high_build',
   'immersion_rated',
+  'strong_solvents',
 ] as const;
 export type Feature = (typeof FEATURES)[number];
 
@@ -136,6 +137,12 @@ export interface Product {
   ratingEvidence: Partial<Record<RatingKey, string>>;
   /** Application / site limits from the datasheet. */
   siteLimits: SiteLimits | null;
+  /** Odour estimate (from VOC + safety-data-sheet ingredients), when known. */
+  odour: OdourInfo | null;
+  /** Certifications and claims on the datasheet (greenguard_gold, cdph_v1_2_emissions…). */
+  certifications: string[];
+  /** Occupied-space verdicts that are not "ok" (missing space = ok). */
+  spaceLimits: Record<string, SpaceVerdict>;
   notes: string | null;
   datasheetUrl: string | null;
   isSample: boolean;
@@ -161,6 +168,30 @@ export interface TestResult {
   value: number;
   unit: string;
   method: string | null;
+}
+
+export interface OdourInfo {
+  score: number;
+  level: string;
+  reoccupancyHours: number | null;
+  healthFlags: string[];
+}
+
+export interface SpaceVerdict {
+  verdict: 'after_hours_only' | 'verify' | 'not_suitable';
+  reasons: string | null;
+}
+
+/** An occupancy situation with its limits (hospital, school in session…). */
+export interface SpaceType {
+  id: string;
+  nameEn: string;
+  nameFr: string | null;
+  notes: string | null;
+  preferredCertifications: string[];
+  maxOdourScore: number | null;
+  maxVocGL: number | null;
+  waterborneOnly: boolean;
 }
 
 export interface SiteLimits {
@@ -212,6 +243,10 @@ export interface JobCriteria {
   applicationMonth: number | null;
   /** The exact colour, when chosen (drives heat / vinyl risk instead of darkColor). */
   color: ColorChoice | null;
+  /** Occupancy of the space being painted (space type id), when it matters. */
+  space: string | null;
+  /** The work can be done after hours / while unoccupied, with ventilation. */
+  afterHours: boolean;
   /** Maximum price per gallon for the finish coat. */
   budgetMaxPerGallon: number | null;
   sheen: Sheen | null;

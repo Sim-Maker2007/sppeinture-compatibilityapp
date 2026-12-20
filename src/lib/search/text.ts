@@ -139,11 +139,63 @@ const BILINGUAL: [string, string][] = [
   ['craquelure', 'cracking'],
   ['jaunissement', 'yellowing'],
   ['saignement', 'bleed'],
+  ['huile', 'oil'],
+  ['vieille', 'old'],
+  ['vieux', 'old'],
+  ['ancienne', 'old'],
+  ['ancien', 'old'],
+  ['existante', 'existing'],
+  ['mur', 'wall'],
+  ['plafond', 'ceiling'],
+  ['odeur', 'odour'],
+  ['odeur', 'odor'],
 ];
-const BI = new Map<string, string[]>();
-for (const [fr, en] of BILINGUAL) {
-  BI.set(fr, [...(BI.get(fr) ?? []), en]);
-  BI.set(en, [...(BI.get(en) ?? []), fr]);
+const BI = new Map<string, Set<string>>();
+function addPair(frTerm: string, en: string) {
+  // Same folding as queries ("bois" → "boi", "vernis" → "verni"), or the pair never matches.
+  const fold = (t: string) => tokenize(t)[0] ?? '';
+  const fr = fold(frTerm);
+  en = fold(en);
+  if (!fr || !en || fr === en) return;
+  BI.set(fr, (BI.get(fr) ?? new Set()).add(en));
+  BI.set(en, (BI.get(en) ?? new Set()).add(fr));
+}
+for (const [fr, en] of BILINGUAL) addPair(fr, en);
+
+/**
+ * Word pairs from a glossary ("dew point" = "point de rosée" → dew ↔ rosee).
+ * Each side may list alternatives ("latex / water-based"); text in brackets is
+ * ignored. Only one-word alternatives, or phrases that differ by one word on
+ * each side, give a pair, so queries don't fan out to generic words.
+ */
+export function glossaryPairs(entries: { en: string; fr: string }[]): [string, string][] {
+  const alts = (s: string) =>
+    s
+      .replace(/\([^)]*\)/g, ' ')
+      .split('/')
+      .map((a) => tokenize(a))
+      .filter((t) => t.length > 0);
+  const out: [string, string][] = [];
+  for (const { en, fr } of entries) {
+    for (const e of alts(en)) {
+      for (const f of alts(fr)) {
+        const shared = e.filter((t) => f.includes(t));
+        const eRest = e.filter((t) => !shared.includes(t));
+        const fRest = f.filter((t) => !shared.includes(t));
+        if (eRest.length === 1 && fRest.length === 1 && (shared.length > 0 || (e.length === 1 && f.length === 1))) {
+          // "temps d'induction" = "induction time": "temp" also means temperature.
+          if (fRest[0] === 'temp') continue;
+          out.push([fRest[0], eRest[0]]);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Add term pairs (French, English) for query expansion, e.g. from a data package's glossary. */
+export function addTermPairs(pairs: [string, string][]) {
+  for (const [fr, en] of pairs) addPair(fr, en);
 }
 
 /** Query terms plus their translation in the other language. */

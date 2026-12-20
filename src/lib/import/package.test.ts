@@ -222,3 +222,130 @@ describe('climate humidity borrowing', () => {
     expect(village.months[0]).toMatchObject({ meanMaxC: 25, rh0600Pct: 84, dawnMarginC: -0.8 });
   });
 });
+
+describe('v4 package data', () => {
+  const odour = (product_id: string, o: Partial<Row>): Row => ({
+    product_id,
+    carrier: 'water',
+    odour_score_0_5: '1.0',
+    odour_level: 'very_low',
+    reoccupancy_hours_est: '4',
+    certifications: '',
+    health_flags: '',
+    ...o,
+  });
+
+  it('reads odour, certifications and solvent flags, dropping claims the numbers contradict', () => {
+    const out = convertPackage(
+      tables(
+        [
+          { product_name: 'Interior Acrylic Eggshell', interior: '1', exterior: '0', voc_g_l: '0' },
+          { product_name: 'Industrial Alkyd Enamel', coating_family: 'alkyd_solvent', voc_g_l: '340' },
+          { product_name: 'Water Based Spar Urethane', coating_family: 'urethane_acrylic_wb', voc_g_l: '250' },
+        ],
+        {
+          odour: [
+            odour('X-1', { certifications: 'greenguard_gold|zero_voc_claim' }),
+            odour('X-2', {
+              carrier: 'solvent',
+              odour_score_0_5: '5.0',
+              odour_level: 'very_strong',
+              reoccupancy_hours_est: '72',
+              certifications: 'zero_voc_claim|low_odour_claim',
+              health_flags: 'solvent vapours: ventilation ; two-component: mixing, pot life, PPE per SDS',
+            }),
+            odour('X-3', {}),
+          ],
+          certifications: [{ product_id: 'X-1', certification: 'cdph_v1_2_emissions', source: 'tds', evidence: '' }],
+          chemistryFlags: [
+            { product_id: 'X-2', strong_solvent_lift_risk: '1' },
+            { product_id: 'X-3', strong_solvent_lift_risk: '1' },
+          ],
+        },
+      ),
+    );
+    const [latex, alkyd, wb] = out.products.map((c) => c.product);
+    expect(latex.certifications).toEqual(['cdph_v1_2_emissions', 'greenguard_gold', 'zero_voc_claim']);
+    expect(latex.odour).toMatchObject({ score: 1, level: 'very_low', reoccupancyHours: 4 });
+    // 340 g/L is not "zero VOC", and odour 5 is not "low odour"
+    expect(alkyd.certifications).toEqual([]);
+    expect(alkyd.features).toContain('strong_solvents');
+    // a 1-part alkyd is not "two-component", whatever the flag says
+    expect(alkyd.odour!.healthFlags).toEqual(['solvent vapours: ventilation']);
+    // waterborne products don't lift paint, even when flagged
+    expect(wb.features).not.toContain('strong_solvents');
+    expect(out.report).toMatchObject({ odourProfiles: 3, strongSolvents: 1 });
+  });
+
+  it('keeps space verdicts that are not about interior/exterior use, and the space types', () => {
+    const out = convertPackage(
+      tables([{ product_name: 'Exterior Alkyd', coating_family: 'alkyd_solvent' }, { product_name: 'Acrylic' }], {
+        spaceSuitability: [
+          { product_id: 'X-1', space_id: 'daycare', verdict: 'not_suitable', reasons: 'product not rated for interior ; solvent-borne ; VOC 340 g/L > 50 g/L' },
+          { product_id: 'X-1', space_id: 'new_construction', verdict: 'not_suitable', reasons: 'product not rated for interior' },
+          { product_id: 'X-1', space_id: 'office_occupied', verdict: 'after_hours_only', reasons: 'odour 1.5 > 1.0 during occupancy; OK after hours with 12 h ventilation' },
+          { product_id: 'X-2', space_id: 'daycare', verdict: 'ok', reasons: '' },
+        ],
+        spaceTypes: [
+          {
+            space_id: 'daycare',
+            name_en: 'Daycare - occupied',
+            name_fr: 'CPE - occupée',
+            max_odour_score: '1.0',
+            max_voc_g_l: '50',
+            waterborne_only: '1',
+            preferred_certifications: 'greenguard_gold|cdph_v1_2_emissions',
+            notes: 'Paint when closed.',
+          },
+        ],
+      }),
+    );
+    const [alkyd, acrylic] = out.products.map((c) => c.product);
+    expect(alkyd.spaceLimits).toEqual({
+      daycare: { verdict: 'not_suitable', reasons: 'solvent-borne; VOC 340 g/L > 50 g/L' },
+      office_occupied: { verdict: 'after_hours_only', reasons: 'odour 1.5 > 1.0 during occupancy; OK after hours with 12 h ventilation' },
+    });
+    expect(acrylic.spaceLimits).toEqual({});
+    expect(out.spaceTypes).toEqual([
+      {
+        id: 'daycare',
+        nameEn: 'Daycare - occupied',
+        nameFr: 'CPE - occupée',
+        notes: 'Paint when closed.',
+        preferredCertifications: ['greenguard_gold', 'cdph_v1_2_emissions'],
+        maxOdourScore: 1,
+        maxVocGL: 50,
+        waterborneOnly: true,
+      },
+    ]);
+  });
+
+  it('turns field tests, the datasheet decoder and the glossary into guides', () => {
+    const out = convertPackage(
+      tables([{}], {
+        fieldTests: [{ test_id: 'alcohol_rub', name: 'Alcohol rub', tells_you: 'Latex or oil', procedure: 'Rub 20 times.', interpretation: 'Softens = latex.' }],
+        tdsDecoder: [{ field: 'Volume solids', db_column: 'volume_solids_pct', unit: '%', what_it_means: 'Film left on the wall.', better: 'higher' }],
+        glossary: [
+          { term_en: 'chalking', term_fr: 'farinage', category: 'defect' },
+          { term_en: 'chalking', term_fr: 'farinage', category: 'defect' },
+        ],
+      }),
+    );
+    expect(out.guides).toEqual([
+      { id: 'field_test:alcohol_rub', kind: 'field_test', title: 'Alcohol rub', body: 'Tells you: Latex or oil\nProcedure: Rub 20 times.\nInterpretation: Softens = latex.' },
+      { id: 'tds_field:volume_solids_pct', kind: 'tds_field', title: 'Datasheet: Volume solids (%)', body: 'Film left on the wall.\nBetter: higher' },
+      { id: 'glossary:chalking', kind: 'glossary', title: 'chalking', body: 'farinage' },
+    ]);
+  });
+
+  it('sets aside specialty coatings and does not treat stain blockers as stains', () => {
+    const [heat, flashing, blocker] = convert([
+      { product_name: 'Heat-Flex Hi-Temp 3500 Low Gloss' },
+      { product_name: 'Loxon Liquid Flashing Flat' },
+      { product_name: 'Extreme Cover Stain Blocking Flat', role: 'primer', coating_family: 'acrylic_stain', interior: '1' },
+    ]);
+    expect(heat.active).toBe(false);
+    expect(flashing.active).toBe(false);
+    expect(blocker.chemistry).toBe('acrylic_latex');
+  });
+});

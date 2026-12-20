@@ -18,6 +18,14 @@ interface Result {
     selfPriming: number;
     exclusions: number;
     unmappedSubstrates: Record<string, number>;
+    measuredRatings?: number;
+    colors?: number;
+    stations?: number;
+    failureModes?: number;
+    odourProfiles?: number;
+    strongSolvents?: number;
+    spaceTypes?: number;
+    guides?: number;
   };
 }
 
@@ -69,6 +77,24 @@ export function PackageImport() {
               {r.active} products are active in the advisor. Manufacturer systems: {r.systemsLinked} with a catalogue primer,{' '}
               {r.systemsTextOnly} as text, {r.selfPriming} self-priming. {r.exclusions} &quot;do not use on&quot; exclusions.
             </div>
+            {(r.colors || r.stations || r.odourProfiles || r.guides) && (
+              <div className="text-xs">
+                Reference data:{' '}
+                {[
+                  r.measuredRatings ? `${r.measuredRatings} products with measured ratings` : '',
+                  r.colors ? `${r.colors.toLocaleString()} colours` : '',
+                  r.stations ? `${r.stations} climate stations` : '',
+                  r.failureModes ? `${r.failureModes} failure guides` : '',
+                  r.odourProfiles ? `${r.odourProfiles} odour / emissions profiles` : '',
+                  r.strongSolvents ? `${r.strongSolvents} products flagged for strong solvents` : '',
+                  r.spaceTypes ? `${r.spaceTypes} occupied-space types` : '',
+                  r.guides ? `${r.guides} field tests, datasheet terms and glossary entries` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                .
+              </div>
+            )}
             {Object.keys(r.inactive).length > 0 && (
               <div className="text-xs">
                 Inactive (not recommended until reviewed):{' '}

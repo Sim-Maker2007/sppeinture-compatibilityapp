@@ -355,6 +355,10 @@ export const FEATURE_INFO: Record<Feature, { label: string; description: string 
   breathable: { label: 'Breathable', description: 'High vapour permeability: lets moisture escape from masonry/wood.' },
   high_build: { label: 'High build', description: 'Thick film per coat.' },
   immersion_rated: { label: 'Immersion rated', description: 'Approved for continuous water immersion.' },
+  strong_solvents: {
+    label: 'Strong solvents',
+    description: 'Contains aromatic / ketone solvents (safety data sheet): can lift latex or alkyd underneath.',
+  },
 };
 
 export const CATEGORY_LABEL: Record<Category, string> = {
@@ -442,3 +446,49 @@ export const CLIMATE_PRESETS: ClimatePreset[] = [
 export function climatePreset(id: string | null | undefined): ClimatePreset | undefined {
   return CLIMATE_PRESETS.find((p) => p.id === id);
 }
+
+/** Certifications and datasheet claims (from data packages). */
+export const CERT_LABEL: Record<string, string> = {
+  greenguard_gold: 'GREENGUARD Gold',
+  greenguard: 'GREENGUARD',
+  cdph_v1_2_emissions: 'CDPH v1.2 emissions',
+  mpi_x_green: 'MPI X-Green',
+  asthma_allergy_friendly: 'Asthma & Allergy Friendly',
+  green_seal_gs11: 'Green Seal GS-11',
+  chps: 'CHPS',
+  usda_cfia_acceptance: 'USDA / CFIA acceptance',
+  food_facility_use_claim: 'Food facilities (claim)',
+  leed_v4_emissions: 'LEED v4 emissions',
+  leed_v4_voc: 'LEED v4 VOC',
+  carb_scm: 'CARB SCM',
+  otc_compliant: 'OTC',
+  scaqmd: 'SCAQMD',
+  epd: 'EPD',
+  zero_voc_claim: 'Zero VOC (claim)',
+  low_odour_claim: 'Low odour (claim)',
+  odourless_claim: 'Odourless (claim)',
+  odour_eliminating_claim: 'Odour eliminating (claim)',
+  antimicrobial_claim: 'Antimicrobial (claim)',
+};
+
+/** Certifications that matter for occupied buildings (shown on result cards). */
+export const HEALTH_CERTS = [
+  'greenguard_gold',
+  'greenguard',
+  'cdph_v1_2_emissions',
+  'mpi_x_green',
+  'asthma_allergy_friendly',
+  'green_seal_gs11',
+  'chps',
+  'usda_cfia_acceptance',
+];
+
+export const certLabel = (c: string) => CERT_LABEL[c] ?? c.replace(/_/g, ' ');
+
+export const ODOUR_LABEL: Record<string, string> = {
+  very_low: 'Very low odour',
+  low: 'Low odour',
+  moderate: 'Moderate odour',
+  strong: 'Strong odour',
+  very_strong: 'Very strong odour',
+};

@@ -18,7 +18,7 @@ import type {
   Substrate,
 } from '../domain/types';
 import { RATING_KEYS } from '../domain/types';
-import { productPurpose, purposeFits } from '../domain/purpose';
+import { finishPurpose, productPurpose, purposeFits } from '../domain/purpose';
 
 /**
  * HOLD SCORE
@@ -44,7 +44,8 @@ export type FactorKey =
   | 'mildew'
   | 'breathability'
   | 'application'
-  | 'heat';
+  | 'heat'
+  | 'purpose';
 
 export const FACTOR_LABEL: Record<FactorKey, string> = {
   adhesion: 'Adhesion',
@@ -57,6 +58,7 @@ export const FACTOR_LABEL: Record<FactorKey, string> = {
   breathability: 'Breathability',
   application: 'Application temp.',
   heat: 'Heat on vinyl',
+  purpose: 'Made for this surface',
 };
 
 /** How each factor is phrased when explaining a difference between two systems. */
@@ -71,6 +73,7 @@ export const FACTOR_REASON: Record<FactorKey, string> = {
   breathability: 'breathability (trapped moisture)',
   application: 'application temperature',
   heat: 'heat build-up on vinyl',
+  purpose: 'a finish made for another kind of surface',
 };
 
 const BASE_WEIGHT: Record<FactorKey, number> = {
@@ -84,7 +87,11 @@ const BASE_WEIGHT: Record<FactorKey, number> = {
   breathability: 6,
   application: 8,
   heat: 8,
+  purpose: 10,
 };
+
+/** A finish made for another kind of surface (wood stain on steel, masonry coating on wood). */
+const FINISH_PURPOSE_SCORE = 55;
 
 /** Points lost per rating level below what the job requires. */
 export const POINTS_PER_LEVEL = 22;
@@ -155,9 +162,21 @@ export interface SystemEvaluation {
   manufacturerAdvice: string | null;
   /** Sheens offered by other datasheets of the same product (grouped in the results). */
   otherSheens?: Sheen[];
+  /** Occupied-space check, when the job names a space. */
+  space?: SystemSpace;
   factors: Factor[];
   notes: string[];
   warnings: string[];
+}
+
+export interface SystemSpace {
+  /** Worst verdict of the system's coats (not-suitable products are already removed). */
+  verdict: 'ok' | 'after_hours_only' | 'verify';
+  notes: string[];
+  /** Certifications the finish holds that this kind of space prefers. */
+  preferredCerts: string[];
+  /** Longest estimated ventilation time before re-occupancy, in hours. */
+  reoccupancyHours: number | null;
 }
 
 /**
@@ -337,6 +356,13 @@ function adhesionFactor(c: JobCriteria, first: Product, rules: RuleSet): Factor 
       notes.push('Scraped areas expose bare substrate:', ...bare.notes);
     }
   }
+  const lift = first.features.includes('strong_solvents') ? liftCap(c.existingCoating) : null;
+  if (lift !== null && score > lift) {
+    score = lift;
+    notes.push(
+      `${first.name} contains strong solvents (safety data sheet) that can lift or wrinkle old ${c.existingCoating === 'unknown' ? 'latex or oil' : CHEMISTRY_INFO[c.existingCoating as Chemistry].label.toLowerCase()} paint: test a hidden spot first (solvent rub).`,
+    );
+  }
   score = datasheetFit(c, first, score);
 
   return {
@@ -347,6 +373,28 @@ function adhesionFactor(c: JobCriteria, first: Product, rules: RuleSet): Factor 
     gating: true,
     note: notes.join(' ') || null,
   };
+}
+
+/** One-part films that strong solvents (xylene, ketones) can soften, lift or wrinkle. */
+const SOLVENT_SENSITIVE: ReadonlySet<Chemistry> = new Set<Chemistry>([
+  'acrylic_latex',
+  'vinyl_acrylic',
+  'bonding_acrylic',
+  'elastomeric',
+  'acrylic_stain',
+  'oil_stain',
+  'alkyd',
+  'waterborne_alkyd',
+]);
+const LIFT_OVER_LATEX = 50;
+const LIFT_OVER_ALKYD = 65;
+const LIFT_OVER_PRIMER = 55;
+
+function liftCap(existing: ExistingCoating): number | null {
+  if (existing === 'none' || existing === 'factory_finish') return null;
+  if (existing === 'unknown') return LIFT_OVER_LATEX;
+  if (!SOLVENT_SENSITIVE.has(existing)) return null;
+  return existing === 'alkyd' || existing === 'waterborne_alkyd' || existing === 'oil_stain' ? LIFT_OVER_ALKYD : LIFT_OVER_LATEX;
 }
 
 /** Compatibility of the finish coat over the primer of the system. */
@@ -370,6 +418,22 @@ export function topcoatOverPrimer(primer: Product, finish: Product): RuleCell {
   else if (f === 'alkyd' && (p === 'acrylic_latex' || p === 'vinyl_acrylic' || p === 'bonding_acrylic'))
     cell = { score: 82, note: 'Alkyd over an acrylic primer works, but the stiffer alkyd may check with time.' };
   else cell = { score: 92, note: null };
+
+  // Strong solvents in the finish (safety data sheet) over a 1-part primer that isn't
+  // from the same solvent system: lifting / wrinkling risk unless the datasheet pairs them.
+  const paired = finish.systems.some((s) => s.primerId === primer.id);
+  if (
+    finish.features.includes('strong_solvents') &&
+    !primer.features.includes('strong_solvents') &&
+    SOLVENT_SENSITIVE.has(p) &&
+    !paired &&
+    cell.score > LIFT_OVER_PRIMER
+  ) {
+    cell = {
+      score: LIFT_OVER_PRIMER,
+      note: `${finish.name} contains strong solvents (safety data sheet) that can lift or wrinkle a ${CHEMISTRY_INFO[p].label.toLowerCase()} primer: use a primer from the same solvent system, or the one its datasheet names.`,
+    };
+  }
 
   if (cell.score >= 80 && primer.brand.trim().toLowerCase() === finish.brand.trim().toLowerCase()) {
     cell = { score: Math.min(95, cell.score + 2), note: cell.note ?? 'Same-brand system.' };
@@ -498,7 +562,8 @@ export function evaluateSystem(
 
   // A specialist first coat ("metal primer", "masonry primer") on another kind of surface.
   const purpose = productPurpose(first);
-  if (purpose && !purposeFits(purpose, c.substrate) && c.existingCoating === 'none') {
+  const firstMisfit = !!purpose && !purposeFits(purpose, c.substrate) && c.existingCoating === 'none';
+  if (firstMisfit) {
     adhesion.score = Math.max(0, adhesion.score - PURPOSE_PENALTY);
     addNote(adhesion, `${first.name} is made for ${purpose} (by its name or datasheet), not for ${SUBSTRATE_INFO[c.substrate].label.toLowerCase()}.`);
   }
@@ -532,6 +597,24 @@ export function evaluateSystem(
       weight: BASE_WEIGHT.intercoat,
       gating: true,
       note: ic.note,
+    });
+  }
+
+  // 2b. The finish itself made for another kind of surface (its datasheet listing the surface wins).
+  const fPurpose = finishPurpose(finish);
+  if (
+    fPurpose &&
+    !purposeFits(fPurpose, c.substrate) &&
+    !finish.approvedSubstrates.includes(c.substrate) &&
+    !(firstMisfit && first === finish)
+  ) {
+    factors.push({
+      key: 'purpose',
+      label: FACTOR_LABEL.purpose,
+      score: FINISH_PURPOSE_SCORE,
+      weight: BASE_WEIGHT.purpose,
+      gating: true,
+      note: `${finish.name} is a ${fPurpose === 'wood' ? 'wood' : fPurpose} finish (by its name or type), not made for ${SUBSTRATE_INFO[c.substrate].label.toLowerCase()}.`,
     });
   }
 

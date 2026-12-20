@@ -1,6 +1,6 @@
 import { CHEMISTRY_INFO, FEATURE_INFO } from '../domain/catalog';
 import { DEFAULT_CRITERIA } from '../domain/criteria';
-import type { JobCriteria, Product } from '../domain/types';
+import type { JobCriteria, Product, SpaceType } from '../domain/types';
 import type { SiteClimate } from '../engine/prep';
 import { recommend } from '../engine/recommend';
 import { DEFAULT_RULES, type RuleSet, type SystemEvaluation } from '../engine/score';
@@ -45,8 +45,15 @@ export function jobCriteria(job: GoldenJob): JobCriteria {
   return { ...structuredClone(DEFAULT_CRITERIA), ...job.criteria };
 }
 
-export function runGolden(job: GoldenJob, products: Product[], rules: RuleSet = DEFAULT_RULES, site?: SiteClimate): GoldenResult {
-  const rec = recommend(jobCriteria(job), products, rules, { limit: 10, site });
+export function runGolden(
+  job: GoldenJob,
+  products: Product[],
+  rules: RuleSet = DEFAULT_RULES,
+  site?: SiteClimate,
+  spaces: SpaceType[] = [],
+): GoldenResult {
+  const space = spaces.find((s) => s.id === job.criteria.space);
+  const rec = recommend(jobCriteria(job), products, rules, { limit: 10, site, space });
   const best = rec.best;
   const failures: string[] = [];
   const c = job.checks;
@@ -81,6 +88,14 @@ export function runGolden(job: GoldenJob, products: Product[], rules: RuleSet = 
       }
     });
   }
+  if (c.maxOdourInTop) {
+    const { n, max } = c.maxOdourInTop;
+    rec.systems.slice(0, n).forEach((s, i) => {
+      for (const p of s.primer ? [s.primer, s.finish] : [s.finish]) {
+        if (p.odour && p.odour.score > max) failures.push(`#${i + 1} ${systemLabel(s)}: ${p.name} odour ${p.odour.score}/5 is above ${max}.`);
+      }
+    });
+  }
   const prep = rec.prep.map((p) => p.text).join('\n');
   for (const re of c.prepMentions ?? []) {
     if (!re.test(prep)) failures.push(`Prep checklist doesn't mention ${re.source.replace(/\\/g, '')}.`);
@@ -109,11 +124,12 @@ export async function runAllGolden(
   products: Product[],
   rules: RuleSet,
   siteFor: (stationId: string, month: number) => Promise<SiteClimate | undefined>,
+  spaces: SpaceType[] = [],
 ): Promise<GoldenReport[]> {
   const out: GoldenReport[] = [];
   for (const job of jobs) {
     const site = job.site ? await siteFor(job.site.stationId, job.site.month) : undefined;
-    out.push({ ...runGolden(job, products, rules, site), situation: job.situation, expected: job.expected, why: job.why });
+    out.push({ ...runGolden(job, products, rules, site, spaces), situation: job.situation, expected: job.expected, why: job.why });
   }
   return out;
 }

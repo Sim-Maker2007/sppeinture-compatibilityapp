@@ -1,7 +1,7 @@
 import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { ProductForm } from '@/components/products/ProductForm';
-import { getProduct, getProductsByIds } from '@/lib/db/queries';
+import { getProduct, getProductsByIds, listSpaceTypes } from '@/lib/db/queries';
 import { productToInput } from '@/lib/domain/product-schema';
 
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
@@ -10,6 +10,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   if (!product) notFound();
   const primers = await getProductsByIds([...new Set(product.systems.map((s) => s.primerId).filter((x): x is string => !!x))]);
   const names = new Map(primers.map((p) => [p.id, `${p.brand} ${p.name}`]));
+  const spaces = new Map((await listSpaceTypes()).map((s) => [s.id, s.nameEn]));
   return (
     <ProductForm
       id={product.id}
@@ -22,6 +23,9 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
       testResults={product.testResults}
       ratingEvidence={product.ratingEvidence}
       siteLimits={product.siteLimits}
+      odour={product.odour}
+      certifications={product.certifications}
+      spaceLimits={Object.entries(product.spaceLimits).map(([id, v]) => ({ space: spaces.get(id) ?? id, ...v }))}
     />
   );
 }

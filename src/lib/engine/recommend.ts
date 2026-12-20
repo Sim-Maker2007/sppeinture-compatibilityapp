@@ -1,5 +1,6 @@
 import { SHEEN_LABEL, SUBSTRATE_INFO } from '../domain/catalog';
-import type { JobCriteria, Product } from '../domain/types';
+import { productPurpose, purposeFits } from '../domain/purpose';
+import type { Chemistry, JobCriteria, Product, SpaceType, SpaceVerdict } from '../domain/types';
 import { variantKey } from '../domain/variants';
 import { prepSteps, type PrepStep, type SiteClimate } from './prep';
 import {
@@ -13,6 +14,7 @@ import {
   systemCost,
   type RuleSet,
   type SystemEvaluation,
+  type SystemSpace,
 } from './score';
 
 export interface Exclusion {
@@ -42,6 +44,19 @@ export interface Pick {
   delta: Delta | null;
 }
 
+/** What the occupied-space check did to the catalogue. */
+export interface SpaceSummary {
+  id: string;
+  name: string;
+  notes: string | null;
+  /** Products removed as not suitable for the space. */
+  removed: number;
+  /** Products allowed only after hours (removed unless the job is after hours). */
+  afterHoursOnly: number;
+  /** Most common reasons for removal. */
+  reasons: string[];
+}
+
 export interface Recommendation {
   requirements: Requirements;
   systems: SystemEvaluation[];
@@ -54,9 +69,12 @@ export interface Recommendation {
   prep: PrepStep[];
   warnings: string[];
   candidatesEvaluated: number;
+  space: SpaceSummary | null;
 }
 
 const VALUE_TOLERANCE = 5;
+/** Volume solids more than this many points above the type's median are treated as unknown in tie-breaks. */
+const SOLIDS_PLAUSIBLE = 15;
 const PRIMER_SHORTLIST = 15;
 
 function joinReasons(drivers: DeltaDriver[]): string {
@@ -122,7 +140,62 @@ function locationExclusion(p: Product, c: JobCriteria): string | null {
   return null;
 }
 
-function compareSystems(a: SystemEvaluation, b: SystemEvaluation): number {
+/** No space verdict means OK, except when the product has no emissions data at all. */
+export function spaceVerdict(p: Product, spaceId: string): SpaceVerdict | null {
+  const v = p.spaceLimits[spaceId];
+  if (v) return v;
+  if (!p.odour) return { verdict: 'verify', reasons: 'No odour / emissions data: check the safety data sheet.' };
+  return null;
+}
+
+/** "VOC 329 g/L > 50 g/L" → "VOC over 50 g/L"; "odour 3.5 > 2.0" → "odour too strong". */
+function reasonKind(reason: string): string {
+  const r = reason.trim();
+  const voc = /^VOC [\d.]+ g\/L > ([\d.]+ g\/L)/.exec(r);
+  if (voc) return `VOC over ${voc[1]}`;
+  if (/^odour /.test(r)) return 'odour too strong';
+  return r;
+}
+
+function systemSpace(s: SystemEvaluation, space: string, preferred: string[]): SystemSpace {
+  const layers = s.primer ? [s.primer, s.finish] : [s.finish];
+  const rank = { ok: 0, verify: 1, after_hours_only: 2 } as const;
+  let verdict: SystemSpace['verdict'] = 'ok';
+  const notes: string[] = [];
+  for (const p of layers) {
+    const v = spaceVerdict(p, space);
+    if (!v || v.verdict === 'not_suitable') continue;
+    if (rank[v.verdict] > rank[verdict]) verdict = v.verdict;
+    if (v.reasons) notes.push(layers.length > 1 ? `${p.name}: ${v.reasons}` : v.reasons);
+  }
+  const hours = layers.map((p) => p.odour?.reoccupancyHours ?? null).filter((h): h is number => h !== null);
+  return {
+    verdict,
+    notes,
+    preferredCerts: preferred.filter((c) => s.finish.certifications.includes(c)),
+    reoccupancyHours: hours.length ? Math.max(...hours) : null,
+  };
+}
+
+interface TieBreak {
+  interior: boolean;
+  /** Median volume solids of each paint type among the candidate finishes. */
+  solidsMedian: Map<Chemistry, number>;
+}
+
+function medianSolids(finishes: Product[]): Map<Chemistry, number> {
+  const by = new Map<Chemistry, number[]>();
+  for (const p of finishes) if (p.volumeSolidsPct !== null) by.set(p.chemistry, [...(by.get(p.chemistry) ?? []), p.volumeSolidsPct]);
+  return new Map(
+    [...by].map(([chem, v]) => {
+      v.sort((x, y) => x - y);
+      return [chem, v[Math.floor(v.length / 2)]];
+    }),
+  );
+}
+
+/** Ranking: hold score first; the rest only orders systems that hold the same. */
+function compareSystems(a: SystemEvaluation, b: SystemEvaluation, t: TieBreak): number {
   if (b.score !== a.score) return b.score - a.score;
   // Same capped score (e.g. everything limited by peeling paint): the better product underneath still ranks first.
   if (b.weightedScore !== a.weightedScore) return b.weightedScore - a.weightedScore;
@@ -132,8 +205,26 @@ function compareSystems(a: SystemEvaluation, b: SystemEvaluation): number {
     !s.primer || s.primer.brand.trim().toLowerCase() === s.finish.brand.trim().toLowerCase() ? 0 : 1;
   if (sameBrand(a) !== sameBrand(b)) return sameBrand(a) - sameBrand(b);
   const price = (s: SystemEvaluation) => (s.finish.pricePerGallon ?? Infinity) + (s.primer?.pricePerGallon ?? 0);
+  // In an occupied space, the certifications that space prefers (GREENGUARD Gold, CDPH…).
+  const certs = (s: SystemEvaluation) => s.space?.preferredCerts.length ?? 0;
+  if (certs(a) !== certs(b)) return certs(b) - certs(a);
   const byPrice = price(a) - price(b);
   if (byPrice !== 0 && Number.isFinite(byPrice)) return byPrice;
+  // Indoors, people live with the smell: lower odour first (unknown counts as moderate).
+  if (t.interior) {
+    const odour = (s: SystemEvaluation) => Math.max(...(s.primer ? [s.primer, s.finish] : [s.finish]).map((p) => p.odour?.score ?? 2.5));
+    if (odour(a) !== odour(b)) return odour(a) - odour(b);
+  }
+  // More volume solids than is usual for its paint type = more dry film per coat (a datasheet fact).
+  // Compared within the type: 2-part coatings are high-solids by nature, not better for every job.
+  // A figure far above the type's usual value is more likely a datasheet misread than a better paint.
+  const solids = (s: SystemEvaluation) => {
+    const v = s.finish.volumeSolidsPct;
+    const m = t.solidsMedian.get(s.finish.chemistry);
+    if (v === null || m === undefined || v - m > SOLIDS_PLAUSIBLE) return 0;
+    return v - m;
+  };
+  if (solids(a) !== solids(b)) return solids(b) - solids(a);
   // Last resort: alphabetical, so equal systems rank the same whatever order the catalogue loads in.
   return `${a.finish.brand} ${a.finish.name}`.localeCompare(`${b.finish.brand} ${b.finish.name}`) || a.id.localeCompare(b.id);
 }
@@ -142,7 +233,7 @@ export function recommend(
   c: JobCriteria,
   products: Product[],
   rules: RuleSet = DEFAULT_RULES,
-  opts: { limit?: number; site?: SiteClimate } = {},
+  opts: { limit?: number; site?: SiteClimate; space?: SpaceType } = {},
 ): Recommendation {
   const limit = opts.limit ?? 15;
   const req = computeRequirements(c);
@@ -156,6 +247,13 @@ export function recommend(
     warnings.push('Immersion service needs a system specifically rated for it: confirm the full spec with the manufacturer.');
   }
 
+  const spaceType = c.space && opts.space?.id === c.space ? opts.space : null;
+  const spaceName = spaceType?.nameEn ?? c.space ?? '';
+  const space: SpaceSummary | null = c.space
+    ? { id: c.space, name: spaceName, notes: spaceType?.notes ?? null, removed: 0, afterHoursOnly: 0, reasons: [] }
+    : null;
+  const reasonCount = new Map<string, number>();
+
   const finishes: Product[] = [];
   const primers: Product[] = [];
   for (const p of products) {
@@ -163,6 +261,30 @@ export function recommend(
     if (why) {
       excluded.push({ productId: p.id, productName: `${p.brand} ${p.name}`, reason: why });
       continue;
+    }
+    // Floor, porch and garage coatings are for walking surfaces only.
+    if (productPurpose(p) === 'floor' && !purposeFits('floor', c.substrate)) {
+      excluded.push({ productId: p.id, productName: `${p.brand} ${p.name}`, reason: 'Floor / porch coating (for floors and decks only)' });
+      continue;
+    }
+    if (space) {
+      const v = spaceVerdict(p, space.id);
+      if (v?.verdict === 'not_suitable' || (v?.verdict === 'after_hours_only' && !c.afterHours)) {
+        const afterHours = v.verdict === 'after_hours_only';
+        if (afterHours) space.afterHoursOnly++;
+        else {
+          space.removed++;
+          for (const r of (v.reasons ?? '').split(';').map(reasonKind)) {
+            if (r) reasonCount.set(r, (reasonCount.get(r) ?? 0) + 1);
+          }
+        }
+        excluded.push({
+          productId: p.id,
+          productName: `${p.brand} ${p.name}`,
+          reason: afterHours ? `After hours only in this space (${v.reasons})` : `Not for this space: ${v.reasons}`,
+        });
+        continue;
+      }
     }
     // Primer + finish products (DTM, industrial enamels) serve as the primer under
     // another finish only on metal, or on surfaces their datasheet lists.
@@ -188,6 +310,13 @@ export function recommend(
     .slice(0, PRIMER_SHORTLIST)
     .map(({ p }) => p);
 
+  if (space) {
+    space.reasons = [...reasonCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([r]) => r);
+  }
+  const preferred = spaceType?.preferredCertifications ?? [];
+  const withSpace = (s: SystemEvaluation): SystemEvaluation => (space ? { ...s, space: systemSpace(s, space.id, preferred) } : s);
+
+  const tie: TieBreak = { interior: c.location === 'interior', solidsMedian: medianSolids(finishes) };
   let evaluated = 0;
   const allSystems: SystemEvaluation[] = [];
   for (const finish of finishes) {
@@ -196,13 +325,13 @@ export function recommend(
     let bestForFinish: SystemEvaluation | null = null;
     for (const primer of candidates) {
       if (primer?.id === finish.id) continue;
-      const s = evaluateSystem(c, finish, primer, rules, req);
+      const s = withSpace(evaluateSystem(c, finish, primer, rules, req));
       evaluated++;
-      if (!bestForFinish || compareSystems(s, bestForFinish) < 0) bestForFinish = s;
+      if (!bestForFinish || compareSystems(s, bestForFinish, tie) < 0) bestForFinish = s;
     }
     if (bestForFinish) allSystems.push(bestForFinish);
   }
-  allSystems.sort(compareSystems);
+  allSystems.sort((a, b) => compareSystems(a, b, tie));
 
   // One line per product: other sheens of the same product are folded into the best one.
   const byVariant = new Map<string, SystemEvaluation>();
@@ -257,6 +386,21 @@ export function recommend(
     warnings.push('No system in the catalogue scores well for this job. Consider adding products for this substrate or changing the approach (e.g. full removal, different finish type).');
   }
 
+  const prep = prepSteps(c, best, opts.site);
+  if (space && best) {
+    const hours = best.space?.reoccupancyHours;
+    prep.unshift({
+      kind: 'safety',
+      text: [
+        `${spaceName}:`,
+        space.notes ?? '',
+        hours ? `Ventilate about ${hours} h before people return (estimate from VOC and ingredients; follow the client's protocol).` : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    });
+  }
+
   return {
     requirements: req,
     systems: systems.slice(0, limit),
@@ -264,8 +408,9 @@ export function recommend(
     budgetPick,
     valuePick,
     excluded,
-    prep: prepSteps(c, best, opts.site),
+    prep,
     warnings,
     candidatesEvaluated: evaluated,
+    space,
   };
 }

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { SHEEN_LABEL } from '@/lib/domain/catalog';
+import { certLabel, HEALTH_CERTS, ODOUR_LABEL, SHEEN_LABEL } from '@/lib/domain/catalog';
 import type { JobCriteria, Product, Sheen } from '@/lib/domain/types';
 import type { Delta, Recommendation } from '@/lib/engine/recommend';
 import type { Factor, SystemEvaluation } from '@/lib/engine/score';
@@ -19,6 +19,7 @@ const FACTOR_SHORT: Record<string, string> = {
   breathability: 'Breathability',
   application: 'Application temp.',
   heat: 'Heat on vinyl',
+  purpose: 'Made for surface',
 };
 
 function money(v: number | null) {
@@ -44,6 +45,49 @@ function ProductLine({ role, p, coats, otherSheens }: { role: string; p: Product
       )}
       {p.isSample && <Badge tone="amber">DEMO</Badge>}
     </div>
+  );
+}
+
+/** Odour and the certifications that matter indoors, for the coats of a system. */
+function Emissions({ s, showAll }: { s: SystemEvaluation; showAll: boolean }) {
+  const layers = s.primer ? [s.primer, s.finish] : [s.finish];
+  const parts = layers
+    .map((p) => {
+      const certs = p.certifications.filter((c) => HEALTH_CERTS.includes(c));
+      const odour = p.odour ? ODOUR_LABEL[p.odour.level] ?? p.odour.level : null;
+      if (!odour && certs.length === 0) return null;
+      return { p, odour, certs };
+    })
+    .filter((x) => x !== null);
+  if (parts.length === 0 || (!showAll && parts.every((x) => x.certs.length === 0))) return null;
+  return (
+    <div className="mt-2 space-y-0.5 text-xs text-slate-600">
+      {parts.map(({ p, odour, certs }) => (
+        <div key={p.id} className="flex flex-wrap items-center gap-1">
+          {layers.length > 1 && <span className="text-slate-400">{p.id === s.finish.id ? 'Finish' : 'Primer'}:</span>}
+          {odour && <span>{odour}</span>}
+          {certs.map((c) => (
+            <Badge key={c} tone={s.space?.preferredCerts.includes(c) ? 'brand' : 'slate'}>
+              {certLabel(c)}
+            </Badge>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SpaceNote({ s }: { s: SystemEvaluation }) {
+  if (!s.space) return null;
+  const { verdict, notes, reoccupancyHours } = s.space;
+  const tone = verdict === 'ok' ? 'text-emerald-800 bg-emerald-50' : 'text-amber-900 bg-amber-50';
+  const head = verdict === 'ok' ? 'OK for this space' : verdict === 'after_hours_only' ? 'After hours only' : 'Verify';
+  return (
+    <p className={`mt-2 rounded-lg px-3 py-1.5 text-xs ${tone}`}>
+      <span className="font-semibold">{head}</span>
+      {notes.length > 0 && `: ${notes.join(' · ')}`}
+      {reoccupancyHours ? ` · ventilate ~${reoccupancyHours} h before people return (estimate)` : ''}
+    </p>
   );
 }
 
@@ -104,6 +148,8 @@ function SystemCard({
           {subtitle && <p className="text-xs text-slate-500">{subtitle}</p>}
         </div>
       </div>
+      <SpaceNote s={s} />
+      <Emissions s={s} showAll={!!s.space || detailed} />
       {delta && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">{delta.sentence}</p>}
       {s.manufacturerAdvice && (
         <p className="mt-2 text-xs text-slate-600">
@@ -238,6 +284,19 @@ export function Results({
       {rec.warnings.map((w, i) => (
         <Alert key={i}>{w}</Alert>
       ))}
+      {rec.space && (
+        <Alert tone="info">
+          <b>{rec.space.name}.</b>{' '}
+          {rec.space.removed > 0
+            ? `${rec.space.removed} products removed as not suitable${rec.space.reasons.length ? ` (${rec.space.reasons.join(', ')})` : ''}.`
+            : 'No product had to be removed.'}{' '}
+          {rec.space.afterHoursOnly > 0 &&
+            (criteria.afterHours
+              ? ''
+              : `${rec.space.afterHoursOnly} more are fine if the work is done after hours: tick "Work after hours" to include them.`)}{' '}
+          <span className="text-slate-500">Odour and VOC verdicts are estimates from the datasheets and safety data sheets; the client&apos;s spec wins.</span>
+        </Alert>
+      )}
       <Needs req={rec.requirements} />
 
       {!best ? (
@@ -366,6 +425,16 @@ function FragmentRow({ s, i, open, onToggle }: { s: SystemEvaluation; i: number;
           {(s.finish.isSample || s.primer?.isSample) && (
             <span className="ml-1.5">
               <Badge tone="amber">DEMO</Badge>
+            </span>
+          )}
+          {s.space && s.space.verdict !== 'ok' && (
+            <span className="ml-1.5">
+              <Badge tone="amber">{s.space.verdict === 'after_hours_only' ? 'after hours' : 'verify'}</Badge>
+            </span>
+          )}
+          {s.space && s.space.preferredCerts.length > 0 && (
+            <span className="ml-1.5">
+              <Badge tone="brand">{certLabel(s.space.preferredCerts[0])}</Badge>
             </span>
           )}
         </td>

@@ -1,17 +1,17 @@
 import { connection } from 'next/server';
-import { getStation, listProducts, loadRuleSet } from '@/lib/db/queries';
+import { getStation, listProducts, listSpaceTypes, loadRuleSet } from '@/lib/db/queries';
 import { stationLabel } from '@/lib/domain/climate';
 import { GOLDEN_JOBS } from '@/lib/golden/jobs';
 import { runAllGolden } from '@/lib/golden/run';
 
 export default async function TestJobsPage() {
   await connection();
-  const [products, rules] = await Promise.all([listProducts(), loadRuleSet()]);
+  const [products, rules, spaces] = await Promise.all([listProducts(), loadRuleSet(), listSpaceTypes()]);
   const results = await runAllGolden(GOLDEN_JOBS, products, rules, async (id, month) => {
     const st = await getStation(id);
     const m = st?.months.find((x) => x.month === month);
     return st && m ? { stationLabel: stationLabel(st.station), month: m } : undefined;
-  });
+  }, spaces);
   const passed = results.filter((r) => r.pass).length;
   const known = results.filter((r) => !r.pass && r.knownIssue).length;
   const failed = results.length - passed - known;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { sanitizeProductDraft } from '../domain/product-schema';
 import { variantKey } from '../domain/variants';
-import { bm25, chunkText, expandTerms, tokenize } from './text';
+import { addTermPairs, bm25, chunkText, expandTerms, glossaryPairs, tokenize } from './text';
 
 describe('tokenize', () => {
   it('strips accents, stopwords and simple plurals (EN/FR)', () => {
@@ -72,5 +72,32 @@ describe('expandTerms', () => {
   it('adds the other language for paint vocabulary', () => {
     expect(expandTerms(tokenize('apprêt acier galvanisé'))).toEqual(expect.arrayContaining(['primer', 'steel', 'galvanized']));
     expect(expandTerms(tokenize('primer for decks'))).toEqual(expect.arrayContaining(['appret', 'terrasse']));
+  });
+
+  it('matches words the query folds ("bois" → "boi")', () => {
+    expect(expandTerms(tokenize('vieux bois huilé'))).toEqual(expect.arrayContaining(['wood', 'old']));
+    expect(expandTerms(tokenize("peinture à l'huile"))).toContain('oil');
+  });
+});
+
+describe('glossaryPairs', () => {
+  it('pairs one-word terms and phrases that differ by one word, ignoring brackets', () => {
+    const pairs = glossaryPairs([
+      { en: 'chalking', fr: 'farinage' },
+      { en: 'dew point', fr: 'point de rosée' },
+      { en: 'VOC', fr: 'COV (composés organiques volatils)' },
+      { en: 'caulk / sealant', fr: 'calfeutrant' },
+      { en: 'galvanized steel', fr: 'acier galvanisé' },
+      { en: 'induction time', fr: "temps d'induction" },
+    ]);
+    expect(pairs).toEqual([
+      ['farinage', 'chalking'],
+      ['rosee', 'dew'],
+      ['cov', 'voc'],
+      ['calfeutrant', 'caulk'],
+      ['calfeutrant', 'sealant'],
+    ]);
+    addTermPairs([['farinage', 'chalking']]);
+    expect(expandTerms(['farinage'])).toContain('chalking');
   });
 });

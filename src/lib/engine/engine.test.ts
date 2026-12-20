@@ -348,3 +348,89 @@ describe('productPurpose', () => {
     expect(p('Fresh Start Primer', ['drywall', 'wood_softwood', 'steel'])).toBeNull();
   });
 });
+
+describe('strong solvents (safety data sheets)', () => {
+  const solventEnamel: Product = { ...byId('sample-alkyd-enamel'), id: 'solv', features: ['strong_solvents'] };
+
+  it('a strong-solvent coat straight over old latex is capped, with a solvent-rub tip', () => {
+    const c = job({ substrate: 'steel', existingCoating: 'acrylic_latex', condition: 'sound', sun: 'partial' });
+    const plain = evaluateSystem(c, byId('sample-alkyd-enamel'), null);
+    const solvent = evaluateSystem(c, solventEnamel, null);
+    const adhesion = solvent.factors.find((f) => f.key === 'adhesion')!;
+    expect(adhesion.score).toBeLessThanOrEqual(50);
+    expect(adhesion.note).toMatch(/strong solvents.*solvent rub/);
+    expect(solvent.score).toBeLessThan(plain.score);
+  });
+
+  it('a strong-solvent finish over a latex primer is capped unless its datasheet pairs them', () => {
+    const c = job({ substrate: 'wood_softwood' });
+    const primer = byId('sample-acrylic-tannin-primer');
+    expect(evaluateSystem(c, solventEnamel, primer).factors.find((f) => f.key === 'intercoat')!.score).toBe(55);
+    const paired: Product = { ...solventEnamel, systems: [{ substrate: 'steel', primerId: primer.id, primerText: null, selfPriming: false }] };
+    expect(evaluateSystem(c, paired, primer).factors.find((f) => f.key === 'intercoat')!.score).toBeGreaterThan(55);
+  });
+});
+
+describe('occupied spaces', () => {
+  const c = job({ location: 'interior', substrate: 'drywall', climate: INTERIOR, existingCoating: 'acrylic_latex', condition: 'sound', space: 'daycare' });
+  const odour = (score: number) => ({ score, level: 'low', reoccupancyHours: 4, healthFlags: [] });
+  const base = byId('sample-int-premium');
+  const ok: Product = { ...base, id: 'ok', name: 'Calm Matte', odour: odour(0.5), certifications: ['greenguard_gold'] };
+  const plain: Product = { ...base, id: 'plain', name: 'Another Matte', odour: odour(0.5) };
+  const unsuitable: Product = { ...base, id: 'bad', name: 'Solvent Enamel', odour: odour(5), spaceLimits: { daycare: { verdict: 'not_suitable', reasons: 'solvent-borne; VOC 340 g/L > 50 g/L' } } };
+  const late: Product = { ...base, id: 'late', name: 'Late Matte', odour: odour(1.5), spaceLimits: { daycare: { verdict: 'after_hours_only', reasons: 'OK after hours with 12 h ventilation' } } };
+  const unknown: Product = { ...base, id: 'unknown', name: 'No Data Matte', odour: null };
+  const products = [plain, unsuitable, late, unknown, ok, byId('sample-drywall-primer')];
+  const space = {
+    id: 'daycare',
+    nameEn: 'Daycare - occupied',
+    nameFr: null,
+    notes: 'Paint when closed and ventilate before reopening.',
+    preferredCertifications: ['greenguard_gold'],
+    maxOdourScore: 1,
+    maxVocGL: 50,
+    waterborneOnly: true,
+  };
+
+  it('removes unsuitable products, keeps after-hours ones only after hours, and flags missing data', () => {
+    const r = recommend(c, products, undefined, { space });
+    const ids = r.systems.map((s) => s.finish.id);
+    expect(ids).not.toContain('bad');
+    expect(ids).not.toContain('late');
+    expect(r.space).toMatchObject({ removed: 1, afterHoursOnly: 1, reasons: ['solvent-borne', 'VOC over 50 g/L'] });
+    expect(r.systems.find((s) => s.finish.id === 'unknown')!.space!.verdict).toBe('verify');
+    expect(r.prep[0].text).toMatch(/Daycare.*ventilate/i);
+
+    const after = recommend({ ...c, afterHours: true }, products, undefined, { space });
+    expect(after.systems.find((s) => s.finish.id === 'late')!.space!.verdict).toBe('after_hours_only');
+  });
+
+  it('at equal hold scores, the certification the space prefers ranks first', () => {
+    const r = recommend(c, products, undefined, { space });
+    expect(r.best!.finish.id).toBe('ok');
+    expect(r.best!.space!.preferredCerts).toEqual(['greenguard_gold']);
+  });
+});
+
+describe('product purpose: floors and finishes', () => {
+  it('floor paints are only offered for floors and decks', () => {
+    const floor: Product = { ...byId('sample-int-premium'), id: 'floor', name: 'Porch & Floor Enamel', exterior: true };
+    const walls = recommend(job({ location: 'interior', substrate: 'drywall', climate: INTERIOR }), [floor, byId('sample-int-premium')]);
+    expect(walls.systems.map((s) => s.finish.id)).not.toContain('floor');
+    expect(walls.excluded.find((e) => e.productId === 'floor')!.reason).toMatch(/floor/i);
+    const floors = recommend(job({ location: 'interior', substrate: 'concrete_floor', climate: INTERIOR }), [floor]);
+    expect(floors.systems.map((s) => s.finish.id)).toContain('floor');
+  });
+
+  it('a wood stain over a primer on steel is capped as made for another surface', () => {
+    const c = job({ substrate: 'steel', sun: 'partial' });
+    const stain = byId('sample-solid-stain');
+    const s = evaluateSystem(c, stain, byId('sample-rust-primer'));
+    const f = s.factors.find((x) => x.key === 'purpose')!;
+    expect(f.note).toMatch(/wood finish/);
+    expect(s.score).toBeLessThanOrEqual(65);
+    // …unless its datasheet lists the surface
+    const listed = evaluateSystem(c, { ...stain, approvedSubstrates: ['steel'] }, byId('sample-rust-primer'));
+    expect(listed.factors.find((x) => x.key === 'purpose')).toBeUndefined();
+  });
+});

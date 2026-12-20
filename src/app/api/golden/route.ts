@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { handler } from '@/lib/api';
-import { getStation, listProducts, loadRuleSet } from '@/lib/db/queries';
+import { getStation, listProducts, listSpaceTypes, loadRuleSet } from '@/lib/db/queries';
 import { stationLabel } from '@/lib/domain/climate';
 import { GOLDEN_JOBS } from '@/lib/golden/jobs';
 import { runAllGolden } from '@/lib/golden/run';
@@ -8,12 +8,12 @@ import { toCsv } from '@/lib/import/csv';
 
 /** Run the golden test jobs against the live catalogue and rules. ?format=csv → review sheet. */
 export const GET = handler(async (req: Request) => {
-  const [products, rules] = await Promise.all([listProducts(), loadRuleSet()]);
+  const [products, rules, spaces] = await Promise.all([listProducts(), loadRuleSet(), listSpaceTypes()]);
   const results = await runAllGolden(GOLDEN_JOBS, products, rules, async (id, month) => {
     const st = await getStation(id);
     const m = st?.months.find((x) => x.month === month);
     return st && m ? { stationLabel: stationLabel(st.station), month: m } : undefined;
-  });
+  }, spaces);
   if (new URL(req.url).searchParams.get('format') !== 'csv') return NextResponse.json(results);
 
   const rows = [
